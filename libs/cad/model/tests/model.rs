@@ -429,6 +429,17 @@ fn serde_roundtrip_and_step_import() {
     let json = serde_json::to_string(&d2).unwrap();
     let back: Document = serde_json::from_str(&json).unwrap();
     assert_relative_eq!(volume(&back.evaluate()), v, max_relative = 1e-6);
+
+    // IGES de caras sueltas (como lo dejan las CNC): se cose al evaluar y queda sólido
+    let iges = doc.evaluate().body.unwrap().to_iges(false).unwrap();
+    let mut d3 = Document::new();
+    d3.add(FeatureKind::Import { format: ImportFormat::Iges, data: iges, op: BodyOp::Join });
+    let json = serde_json::to_string(&d3).unwrap();
+    assert!(json.contains("\"format\":\"iges\""));
+    let back: Document = serde_json::from_str(&json).unwrap();
+    let ev = back.evaluate();
+    assert!(ev.errors().is_empty(), "{:?}", ev.errors());
+    assert_relative_eq!(volume(&ev), v, max_relative = 1e-4);
 }
 
 #[test]

@@ -3890,6 +3890,15 @@ impl StepTree {
     }
 }
 
+/// IGES: "iges" con sólidos (CAD modernos), "iges-caras" con caras sueltas (CNC y programas viejos).
+fn iges_mode(format: &str) -> Option<bool> {
+    match format {
+        "iges" | "igs" => Some(true),
+        "iges-caras" => Some(false),
+        _ => None,
+    }
+}
+
 fn export_tabs_impl(state: &AppState, path: &str, format: &str, tab: Option<TabId>) -> Result<u64, String> {
     // Un ensamble en STEP: con su árbol
     if matches!(format, "step" | "stp")
@@ -3926,6 +3935,10 @@ fn export_tabs_impl(state: &AppState, path: &str, format: &str, tab: Option<TabI
     if matches!(format, "step" | "stp") {
         let list: Vec<_> = items.iter().map(|(s, n, c)| (s, n.as_str(), *c)).collect();
         let bytes = cad_model::Shape::parts_to_step(&list).map_err(|e| e.to_string())?;
+        std::fs::write(p, &bytes).map_err(|e| format!("No se pudo escribir {path}: {e}"))?;
+    } else if let Some(brep) = iges_mode(format) {
+        let list: Vec<_> = items.iter().map(|(s, n, c)| (s, n.as_str(), *c)).collect();
+        let bytes = cad_model::Shape::parts_to_iges(&list, brep).map_err(|e| e.to_string())?;
         std::fs::write(p, &bytes).map_err(|e| format!("No se pudo escribir {path}: {e}"))?;
     } else {
         let scene = shapes_scene(&items.iter().map(|(s, n, _)| (s, n.clone())).collect::<Vec<_>>())?;
@@ -3997,7 +4010,12 @@ fn export_impl(state: &AppState, path: &str, format: &str, part: Option<cad_mode
             .into_iter()
             .map(|(s, n, c)| fit(&s).map(|s| (s, n, c)))
             .collect::<Result<_, _>>()?;
-        if step {
+        if let Some(brep) = iges_mode(format) {
+            // IGES no tiene árbol de ensamble: cada instancia como pieza, en su lugar
+            let list: Vec<_> = items.iter().map(|(s, n, c)| (s, n.as_str(), *c)).collect();
+            let bytes = cad_model::Shape::parts_to_iges(&list, brep).map_err(|e| e.to_string())?;
+            std::fs::write(p, &bytes).map_err(|e| format!("No se pudo escribir {path}: {e}"))?;
+        } else if step {
             // STEP con árbol (cada pieza una vez y sus copias como ubicaciones); con la compensación
             // de la impresora (escala sin forma rígida) va pieza por pieza como antes
             let bytes = if shrink.is_none() {
@@ -4038,6 +4056,10 @@ fn export_impl(state: &AppState, path: &str, format: &str, part: Option<cad_mode
         // Cada pieza como sólido con su nombre y su color (si se eligió)
         let list: Vec<(&cad_model::Shape, &str, Option<[f64; 3]>)> = selected.iter().map(|(n, c, s)| (s, n.as_str(), *c)).collect();
         let bytes = cad_model::Shape::parts_to_step(&list).map_err(|e| e.to_string())?;
+        std::fs::write(p, &bytes).map_err(|e| format!("No se pudo escribir {path}: {e}"))?;
+    } else if let Some(brep) = iges_mode(format) {
+        let list: Vec<(&cad_model::Shape, &str, Option<[f64; 3]>)> = selected.iter().map(|(n, c, s)| (s, n.as_str(), *c)).collect();
+        let bytes = cad_model::Shape::parts_to_iges(&list, brep).map_err(|e| e.to_string())?;
         std::fs::write(p, &bytes).map_err(|e| format!("No se pudo escribir {path}: {e}"))?;
     } else {
         let scene = shapes_scene(&selected.iter().map(|(n, _, s)| (s, n.clone())).collect::<Vec<_>>())?;
@@ -4313,17 +4335,34 @@ pub(crate) fn export_scene(scene: &Scene, p: &std::path::Path, format: &str) -> 
     }
 }
 
-/// Agrega un STEP como operación (unir, restar o intersecar).
+/// IGES por el contenido: líneas de 80 columnas y la sección de inicio (S) en la 73.
+pub(crate) fn looks_like_iges(data: &[u8]) -> bool {
+    let first = data.split(|&b| b == b'\n').next().unwrap_or_default();
+    let first = first.strip_suffix(b"\r").unwrap_or(first);
+    first.len() >= 73 && matches!(first[72], b'S' | b'G') && first[73..].iter().all(|c| c.is_ascii_digit() || *c == b' ')
+}
+
+/// Agrega un STEP o un IGES como operación (unir, restar o intersecar). El
+/// formato se reconoce por el contenido.
 #[tauri::command]
 pub async fn cad_import_step(app: AppHandle, path: String, op: Option<BodyOp>) -> Result<CadResult, String> {
     require_occt()?;
     in_background(app, move |state| {
         let data = std::fs::read(&path).map_err(|e| format!("No se pudo leer {path}: {e}"))?;
         // Validar antes de meterlo al documento
-        cad_model::Shape::from_step(&data).map_err(|e| e.to_string())?;
+        let format = if looks_like_iges(&data) {
+            let (shape, _) = cad_model::Shape::from_iges(&data).map_err(|e| e.to_string())?;
+            if shape.face_count() == 0 {
+                return Err("Este IGES es un dibujo (solo curvas, sin caras): ábrelo dentro de un sketch con «Importar DXF, DWG o IGES…»".into());
+            }
+            ImportFormat::Iges
+        } else {
+            cad_model::Shape::from_step(&data).map_err(|e| e.to_string())?;
+            ImportFormat::Step
+        };
         *state.cad_preview.lock().unwrap() = None;
         state.with_cad_doc(|doc| {
-            let id = doc.add(FeatureKind::Import { format: ImportFormat::Step, data, op: op.unwrap_or_default() });
+            let id = doc.add(FeatureKind::Import { format, data, op: op.unwrap_or_default() });
             if let Some(name) = std::path::Path::new(&path).file_stem() {
                 doc.get_mut(id).unwrap().name = name.to_string_lossy().into_owned();
             }
@@ -4331,6 +4370,79 @@ pub async fn cad_import_step(app: AppHandle, path: String, op: Option<BodyOp>) -
         evaluate(state)
     })
     .await
+}
+
+/// Curva de un dibujo IGES para un sketch (las mismas formas que un DXF).
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DrawingCurve {
+    Line { a: [f64; 2], b: [f64; 2] },
+    Circle { c: [f64; 2], r: f64 },
+    Arc { c: [f64; 2], a: [f64; 2], b: [f64; 2] },
+    Ellipse {
+        c: [f64; 2],
+        major: [f64; 2],
+        minor: [f64; 2],
+        #[serde(skip_serializing_if = "Option::is_none")]
+        start: Option<[f64; 2]>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        end: Option<[f64; 2]>,
+    },
+    Bspline { poles: Vec<[f64; 2]>, degree: usize, knots: Vec<f64>, #[serde(skip_serializing_if = "Option::is_none")] weights: Option<Vec<f64>> },
+}
+
+/// Las curvas de un IGES vistas desde arriba, para meterlas en un sketch. Si
+/// trae caras, sus aristas.
+pub fn iges_drawing(data: &[u8]) -> Result<Vec<DrawingCurve>, String> {
+    if !looks_like_iges(data) {
+        return Err("No parece un IGES".into());
+    }
+    let (shape, _) = cad_model::Shape::from_iges(data).map_err(|e| e.to_string())?;
+    let curves = shape.curves_2d().map_err(|e| e.to_string())?;
+    if curves.is_empty() {
+        return Err("El IGES no tiene curvas".into());
+    }
+    use cad_model::occt::Curve2d;
+    // Vistas desde arriba, las aristas de abajo y de arriba de un sólido caen juntas: una sola vez
+    let key = |c: &Curve2d| -> Option<Vec<i64>> {
+        let q = |v: f64| (v * 1e6).round() as i64;
+        let pt = |p: [f64; 2]| (q(p[0]), q(p[1]));
+        Some(match c {
+            Curve2d::Line { a, b } => {
+                let (a, b) = (pt(*a).min(pt(*b)), pt(*a).max(pt(*b)));
+                vec![0, a.0, a.1, b.0, b.1]
+            }
+            Curve2d::Circle { c, r } => vec![1, q(c[0]), q(c[1]), q(*r)],
+            Curve2d::Arc { c, a, b } => vec![2, q(c[0]), q(c[1]), q(a[0]), q(a[1]), q(b[0]), q(b[1])],
+            _ => return None,
+        })
+    };
+    let mut seen = std::collections::HashSet::new();
+    let curves: Vec<Curve2d> = curves.into_iter().filter(|c| key(c).is_none_or(|k| seen.insert(k))).collect();
+    Ok(curves
+        .into_iter()
+        .map(|c| match c {
+            Curve2d::Line { a, b } => DrawingCurve::Line { a, b },
+            Curve2d::Circle { c, r } => DrawingCurve::Circle { c, r },
+            Curve2d::Arc { c, a, b } => DrawingCurve::Arc { c, a, b },
+            Curve2d::Ellipse { c, major, minor, arc } => DrawingCurve::Ellipse { c, major, minor, start: arc.map(|x| x.0), end: arc.map(|x| x.1) },
+            Curve2d::BSpline { degree, poles, weights, knots } => {
+                let weights = weights.iter().any(|w| (w - 1.0).abs() > 1e-12).then_some(weights);
+                DrawingCurve::Bspline { poles, degree, knots, weights }
+            }
+        })
+        .collect())
+}
+
+/// El IGES viaja crudo en el cuerpo; devuelve sus curvas para un sketch.
+#[tauri::command]
+pub async fn cad_iges_drawing(request: tauri::ipc::Request<'_>) -> Result<Vec<DrawingCurve>, String> {
+    require_occt()?;
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("Falta el IGES".to_string());
+    };
+    let bytes = bytes.clone();
+    tauri::async_runtime::spawn_blocking(move || iges_drawing(&bytes)).await.map_err(|e| e.to_string())?
 }
 
 /// Suelda los vértices repetidos por cara (el teselado parte las aristas
@@ -5394,6 +5506,32 @@ mod tests {
             link: None, on: None,
         }));
         doc
+    }
+
+    #[test]
+    fn iges_export_import_and_drawing() {
+        if !cad_model::occt::available() {
+            return;
+        }
+        let state = AppState::new();
+        state.set_cad_tabs(cad_model::Tabs::from_legacy(Some(box_doc())));
+        evaluate(&state).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        for format in ["iges", "iges-caras"] {
+            let path = dir.path().join(format!("{format}.igs"));
+            export_impl(&state, path.to_str().unwrap(), format, None, false, false).unwrap();
+            let bytes = std::fs::read(&path).unwrap();
+            assert!(looks_like_iges(&bytes), "{format}");
+            let (shape, info) = cad_model::Shape::from_iges(&bytes).unwrap();
+            assert_eq!(info.solids, 1, "{format}: {info:?}");
+            assert!((shape.mass().unwrap().volume - 6000.0).abs() < 1e-3);
+            // Visto desde arriba: un rectángulo (las verticales son puntos; arriba y abajo coinciden)
+            let curves = iges_drawing(&bytes).unwrap();
+            assert_eq!(curves.len(), 4, "{curves:?}");
+            assert!(curves.iter().all(|c| matches!(c, DrawingCurve::Line { .. })));
+        }
+        assert!(!looks_like_iges(b"ISO-10303-21;\nHEADER;"));
+        assert!(iges_drawing(b"0\nSECTION\n").is_err());
     }
 
     #[test]

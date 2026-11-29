@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 
 // Toolkits usados por el puente, en orden de dependencia (importa al enlazar estático).
 const TOOLKITS: &[&str] = &[
-    "TKDESTEP", "TKDE",
+    "TKDEIGES", "TKDESTEP", "TKDE",
     // STEP con nombres y colores por pieza (documento XCAF)
     "TKXCAF", "TKVCAF", "TKV3d", "TKHLR", "TKService", "TKCAF", "TKLCAF", "TKCDF",
     "TKXSBase", "TKFeat", "TKOffset", "TKFillet", "TKBool", "TKBO",
@@ -26,6 +26,8 @@ const TOOLKITS: &[&str] = &[
 ];
 // Nombres anteriores a 7.8 para STEP.
 const TOOLKITS_OLD_STEP: &[&str] = &["TKXDESTEP", "TKSTEP", "TKSTEPAttr", "TKSTEP209", "TKSTEPBase"];
+// Nombres anteriores a 7.8 para IGES.
+const TOOLKITS_OLD_IGES: &[&str] = &["TKXDEIGES", "TKIGES"];
 
 fn find_include() -> Option<PathBuf> {
     if let Ok(dir) = env::var("OCCT_INCLUDE_DIR")
@@ -132,6 +134,12 @@ fn main() {
         println!("cargo:rustc-link-lib={kind}=TKHelix");
     }
     for tk in TOOLKITS {
+        if !new_step && *tk == "TKDEIGES" {
+            for old in TOOLKITS_OLD_IGES {
+                println!("cargo:rustc-link-lib={kind}={old}");
+            }
+            continue;
+        }
         if !new_step && (*tk == "TKDESTEP" || *tk == "TKDE") {
             for old in TOOLKITS_OLD_STEP {
                 println!("cargo:rustc-link-lib={kind}={old}");

@@ -6121,8 +6121,8 @@ export const App: Component = () => {
   const handleExportDesign = async () => {
     try {
       const format = exportOptions().format;
-      const extensions = format === "step" ? ["step", "stp"] : [format];
-      const name = format.toUpperCase();
+      const extensions = format === "step" ? ["step", "stp"] : format === "iges" || format === "iges-caras" ? ["igs", "iges"] : [format];
+      const name = format.startsWith("iges") ? "IGES" : format.toUpperCase();
       const part = designParts().find((p) => p.key === exportPart());
       const assembly = part?.key === "assembly";
       const base = assembly ? "ensamble" : part ? part.name.replace(/[^\p{L}\p{N}_-]+/gu, "_") : (fileName() ?? "diseño").replace(/\.[^.]+$/, "");

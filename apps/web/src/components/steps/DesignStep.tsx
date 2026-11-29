@@ -141,7 +141,8 @@ import { copyText } from "../../lib/clipboard";
 import { chamferCorner, closeContour, joinEntities, mergeOverlaps, offsetChain, orderChain, removeDuplicates, repairSketch, splitEqual, type OffsetCaps } from "../../lib/sketchEdit";
 import { GLYPHS, isDimension } from "../../lib/sketchGlyphs";
 import { sampleCurve } from "../../lib/sketchFormula";
-import { addShapes, parseCoordinates, parseDxf, parseSvg, sketchToDxf, sketchToSvg, type Shape } from "../../lib/sketchFiles";
+import { addDxf, addDxfDims, addDxfTexts, addShapes, parseCoordinates, parseDxf, parseSvg, sketchToDxf, sketchToSvg, type Shape } from "../../lib/sketchFiles";
+import { parse as parseFont, type Font } from "opentype.js";
 import { addLayer, createBlock, explodeBlock, refreshBlock, removeLayer, setLayer } from "../../lib/sketchBlocks";
 import { partKey } from "../../lib/objects";
 import { axisToVertical, faceToFloor, faceToFront, pointToOrigin, scaleAbout, type Mat4 } from "../../lib/scanAlign";
@@ -10881,7 +10882,7 @@ const SketchEntities: Component<{ ui: CadUi }> = (props) => {
  * de curvatura.
  */
 /** Elige un archivo con el selector del sistema y lo lee como texto o como URL de datos */
-function pickFile(accept: string, as: "text" | "data"): Promise<{ name: string; content: string; size: number } | undefined> {
+function pickFile(accept: string, as: "text" | "data" | "bytes"): Promise<{ name: string; content: string; size: number; bytes?: Uint8Array } | undefined> {
   return new Promise((resolve) => {
     const input = document.createElement("input");
     input.type = "file";
@@ -10893,14 +10894,40 @@ function pickFile(accept: string, as: "text" | "data"): Promise<{ name: string; 
       input.remove();
       if (!f) return resolve(undefined);
       const r = new FileReader();
-      r.onload = () => resolve({ name: f.name, content: String(r.result), size: f.size });
+      r.onload = () => resolve(as === "bytes" ? { name: f.name, content: "", size: f.size, bytes: new Uint8Array(r.result as ArrayBuffer) } : { name: f.name, content: String(r.result), size: f.size });
       r.onerror = () => resolve(undefined);
       if (as === "text") r.readAsText(f);
+      else if (as === "bytes") r.readAsArrayBuffer(f);
       else r.readAsDataURL(f);
     };
     document.body.appendChild(input);
     input.click();
   });
+}
+
+/** Un IGES: líneas de 80 columnas con la sección de inicio (S) en la 73 */
+function isIges(b: Uint8Array): boolean {
+  const end = b.indexOf(10);
+  const first = String.fromCharCode(...b.subarray(0, Math.min(end < 0 ? b.length : end, 100))).replace(/\r$/, "");
+  return first.length >= 73 && /^[SG][\d ]*$/.test(first.slice(72));
+}
+
+/** Un DWG (empieza con su versión: AC1015, AC1032…) */
+function isDwg(b: Uint8Array): boolean {
+  return b.length > 6 && /^AC10\d\d$/.test(String.fromCharCode(...b.subarray(0, 6)));
+}
+
+/** Fuente de los textos de un DXF: la incluida en la app */
+let dxfFont: Promise<Font> | undefined;
+function loadDxfFont(): Promise<Font> {
+  dxfFont ??= fetch(`${import.meta.env.BASE_URL}fonts/LiberationSans-Regular.ttf`)
+    .then((r) => r.arrayBuffer())
+    .then((b) => parseFont(b))
+    .catch((e) => {
+      dxfFont = undefined;
+      throw e;
+    });
+  return dxfFont;
 }
 
 /** Imagen como URL de datos chica: las grandes se achican a 1600 px en JPEG (el calco viaja con el sketch) */
@@ -10966,27 +10993,92 @@ const SketchFiles: Component<{ ui: CadUi; store: CadStore }> = (props) => {
   };
   const [detectOnImport, setDetectOnImport] = createSignal(true);
   const importDxf = async (svg = false) => {
-    const f = await pickFile(svg ? ".svg,image/svg+xml" : ".dxf", "text");
+    const f = await pickFile(svg ? ".svg,image/svg+xml" : ".dxf,.dwg,.igs,.iges", svg ? "text" : "bytes");
     if (!f) return;
-    const r = svg ? parseSvg(f.content) : parseDxf(f.content);
-    if (typeof r === "string") return ui.setMessage(r);
     let made: number[] = [];
-    ui.change((sk) => (made = addShapes(sk, r.shapes)));
-    ui.setSelection(made);
-    const skipped = Object.entries(r.skipped).map(([k, n]) => `${n} ${k}`);
-    let msg = skipped.length ? tl("{n} entidades de {name} (salteadas: {skipped})", { n: made.length, name: f.name, skipped: skipped.join(", ") }) : tl("{n} entidades de {name}", { n: made.length, name: f.name });
-    ui.setMessage(msg);
-    if (!detectOnImport() || !made.length) return;
-    // Las relaciones que ya cumple el dibujo (solo entre lo importado): sigue igual, pero se edita como dibujado a mano
-    try {
-      const sk = sketch();
-      const mine = new Set(made);
-      for (const e of sk.entities) if (mine.has(e.id)) for (const p of geometryPoints(e.geometry)) mine.add(p);
-      const found = (await props.store.detectRelations(sk)).filter((c) => constraintIds(c).every((id) => mine.has(id)));
-      if (found.length && ui.session()) {
-        ui.change((s2) => s2.constraints.push(...found));
-        msg += ` · ${tn(found.length, "{n} relación detectada", "{n} relaciones detectadas")}`;
+    let skippedOf: Record<string, number> = {};
+    const extras: string[] = [];
+    // Lo que agrega el DXF (cotas y relaciones) va desde acá en las restricciones
+    const start = sketch().constraints.length;
+    if (svg) {
+      const r = parseSvg(f.content);
+      if (typeof r === "string") return ui.setMessage(r);
+      skippedOf = r.skipped;
+      ui.change((sk) => (made = addShapes(sk, r.shapes)));
+    } else {
+      let bytes = f.bytes ?? new Uint8Array();
+      if (isIges(bytes)) {
+        // IGES de dibujo: OpenCASCADE lo lee y devuelve las curvas vistas desde arriba
+        ui.setMessage(tl("Leyendo el IGES…"));
+        let shapes: Shape[];
+        try {
+          shapes = await props.store.igesDrawing(bytes);
+        } catch (e) {
+          return ui.setMessage(tBackend(String(e)));
+        }
+        ui.change((sk) => (made = addShapes(sk, shapes)));
+      } else {
+        if (isDwg(bytes)) {
+          ui.setMessage(tl("Convirtiendo el DWG a DXF…"));
+          try {
+            bytes = await props.store.dwgToDxf(bytes);
+          } catch (e) {
+            return ui.setMessage(tBackend(String(e)));
+          }
+        }
+        const r = parseDxf(bytes, { keepBlocks: true });
+        if (typeof r === "string") return ui.setMessage(r);
+        skippedOf = r.skipped;
+        const font = r.texts.length ? await loadDxfFont().catch(() => undefined) : undefined;
+        if (r.texts.length && !font) skippedOf = { ...skippedOf, TEXT: r.texts.length };
+        let dims = 0;
+        ui.change((sk) => {
+          const res = addDxf(sk, r);
+          made = res.made;
+          if (font) made.push(...addDxfTexts(sk, r.texts, font, "Liberation Sans", res.layers));
+          dims = addDxfDims(sk, r.dims, made).length;
+        });
+        if (r.layers.length) extras.push(tn(r.layers.length, "{n} capa", "{n} capas"));
+        if (r.inserts.length) extras.push(tn(r.inserts.length, "{n} copia de bloque", "{n} copias de bloques"));
+        if (font && r.texts.length) extras.push(tn(r.texts.length, "{n} texto", "{n} textos"));
+        if (dims) extras.push(tn(dims, "{n} cota", "{n} cotas"));
       }
+    }
+    ui.setSelection(made);
+    const skipped = Object.entries(skippedOf).map(([k, n]) => `${n} ${k}`);
+    let msg = skipped.length ? tl("{n} entidades de {name} (salteadas: {skipped})", { n: made.length, name: f.name, skipped: skipped.join(", ") }) : tl("{n} entidades de {name}", { n: made.length, name: f.name });
+    if (extras.length) msg += ` · ${extras.join(", ")}`;
+    ui.setMessage(msg);
+    if (!made.length) return;
+    try {
+      if (detectOnImport()) {
+        // Las relaciones que ya cumple el dibujo (solo entre lo importado, sin textos ni copias de bloques, que son rígidos): sigue igual, pero se edita como dibujado a mano
+        const sk = sketch();
+        const rigid = new Set((sk.texts ?? []).flatMap((t) => [t.anchor, ...t.entities, ...t.points]));
+        const mine = new Set(made.filter((id) => !rigid.has(id)));
+        for (const e of sk.entities) if (mine.has(e.id)) for (const p of geometryPoints(e.geometry)) if (!rigid.has(p)) mine.add(p);
+        const found = (await props.store.detectRelations(sk)).filter((c) => constraintIds(c).every((id) => mine.has(id)));
+        if (found.length && ui.session()) {
+          ui.change((s2) => s2.constraints.push(...found));
+          msg += ` · ${tn(found.length, "{n} relación detectada", "{n} relaciones detectadas")}`;
+        }
+      }
+      // Cotas que sobran o chocan (una cadena más el total): pasan a ser de referencia; una relación que choca se quita
+      let settled = 0;
+      for (let k = 0; k < 40 && sketch().constraints.length > start && ui.session(); k++) {
+        const bad = (await props.store.solveSketch(sketch())).report.conflicting.filter((i) => i >= start);
+        if (!bad.length) break;
+        ui.change((s2) => {
+          for (const i of [...bad].sort((a, b) => b - a)) {
+            const c = s2.constraints[i] as SketchConstraint & { reference?: boolean };
+            if (!c) continue;
+            if (isDimension(c)) c.reference = true;
+            else s2.constraints.splice(i, 1);
+          }
+        });
+        settled += bad.length;
+      }
+      if (settled) msg += ` · ${tn(settled, "{n} cota o relación sobraba (quedó de referencia o se quitó)", "{n} cotas o relaciones sobraban (quedaron de referencia o se quitaron)")}`;
     } catch (e) {
       msg += ` · ${tBackend(String(e))}`;
     }
@@ -11083,8 +11175,8 @@ const SketchFiles: Component<{ ui: CadUi; store: CadStore }> = (props) => {
           <Checkbox small label={tl("Como polilínea")} checked={asLines()} onChange={setAsLines} />
         </div>
         <div class="flex flex-wrap gap-1.5">
-          <Button size="sm" title={tl("Líneas, arcos, círculos, polilíneas, splines, elipses y puntos (DWG no: guardarlo como DXF)")} onClick={() => void importDxf()}>
-            {tl("Importar DXF…")}
+          <Button size="sm" title={tl("Líneas, arcos, círculos, polilíneas, splines, elipses, puntos, capas, bloques, textos, rayados y cotas. DXF de texto o binario; DWG con un conversor instalado (ODA File Converter o LibreDWG); IGES de dibujo (sus curvas vistas desde arriba)")} onClick={() => void importDxf()}>
+            {tl("Importar DXF, DWG o IGES…")}
           </Button>
           <Button size="sm" title={tl("Trazados, rectángulos, círculos, elipses, líneas y polígonos, en mm (sin unidades: 96 por pulgada); las curvas quedan como B-splines")} onClick={() => void importDxf(true)}>
             {tl("Importar SVG…")}

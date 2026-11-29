@@ -237,6 +237,17 @@ unsafe extern "C" {
     pub fn cad_read_step(data: *const u8, len: usize) -> *mut CadShape;
     pub fn cad_write_brep(s: *const CadShape, out: *mut *mut u8, len: *mut usize) -> i32;
     pub fn cad_read_brep(data: *const u8, len: usize) -> *mut CadShape;
+    pub fn cad_read_iges(path: *const std::ffi::c_char, info: *mut f64) -> *mut CadShape;
+    pub fn cad_write_iges(
+        shapes: *const *const CadShape,
+        names: *const *const std::ffi::c_char,
+        colors: *const f64,
+        n: i32,
+        brep: i32,
+        out: *mut *mut u8,
+        len: *mut usize,
+    ) -> i32;
+    pub fn cad_curves_2d(s: *const CadShape, out: *mut *mut u8, len: *mut usize) -> i32;
     pub fn cad_bytes_free(p: *mut u8);
     pub fn cad_hlr(s: *const CadShape, eye: *const f64, xdir: *const f64, deflection: f64, out: *mut *mut u8, len: *mut usize) -> i32;
 }

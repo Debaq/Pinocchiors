@@ -3317,8 +3317,19 @@ impl Ctx<'_> {
                 let tool = match format {
                     ImportFormat::Step => Shape::from_step(data),
                     ImportFormat::Brep => Shape::from_brep(data),
+                    ImportFormat::Iges => Shape::from_iges(data).map(|(shape, info)| {
+                        if info.solids > 0 && info.open_surfaces > 0 {
+                            self.warn(format!("{} superficies abiertas del IGES quedaron fuera", info.open_surfaces));
+                        } else if info.solids == 0 && info.free_edges > 0 {
+                            self.warn(format!("el IGES no cierra un volumen: {} bordes abiertos", info.free_edges));
+                        }
+                        shape
+                    }),
                 }
                 .map_err(err)?;
+                if tool.face_count() == 0 {
+                    return Err("el archivo no tiene caras (es un dibujo: ábrelo en un sketch)".into());
+                }
                 let tags = (0..tool.face_count()).map(|i| vec![tag(f.id, format!("cara:{i}"))]).collect();
                 let tool = Tagged { shape: tool, tags };
                 self.ev.tools.insert(f.id, (tool.clone(), *op));

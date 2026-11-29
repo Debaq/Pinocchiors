@@ -303,6 +303,53 @@ pub enum CurveKind {
     Other,
 }
 
+/// Lo que trajo un IGES ([`Shape::from_iges`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct IgesInfo {
+    /// Sólidos (los que venían armados y los que cerraron al coser).
+    pub solids: usize,
+    /// Superficies que no cerraron un volumen (con sólidos quedan fuera de la forma).
+    pub open_surfaces: usize,
+    /// Bordes que quedaron sin coser.
+    pub free_edges: usize,
+    /// Curvas sueltas (dibujo sin caras).
+    pub curves: usize,
+    /// Resolución que declara el archivo, en mm (0 si no dice).
+    pub resolution: f64,
+}
+
+/// Curva plana vista desde arriba (ver [`Shape::curves_2d`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Curve2d {
+    Line { a: [f64; 2], b: [f64; 2] },
+    Circle { c: [f64; 2], r: f64 },
+    /// Antihorario de `a` a `b`.
+    Arc { c: [f64; 2], a: [f64; 2], b: [f64; 2] },
+    /// `major`/`minor`: puntos de los semiejes; con `arc`, de dónde a dónde (antihorario).
+    Ellipse { c: [f64; 2], major: [f64; 2], minor: [f64; 2], arc: Option<([f64; 2], [f64; 2])> },
+    /// Nudos sueltos (polos + grado + 1), pesos por polo.
+    BSpline { degree: usize, poles: Vec<[f64; 2]>, weights: Vec<f64>, knots: Vec<f64> },
+}
+
+/// Carpeta para los archivos temporales (OCCT lee IGES solo desde un archivo).
+static TEMP_DIR: std::sync::RwLock<Option<std::path::PathBuf>> = std::sync::RwLock::new(None);
+
+/// Dónde escribir los temporales (en Android la de la app: `/data/local/tmp` no se puede usar).
+pub fn set_temp_dir(dir: impl Into<std::path::PathBuf>) {
+    *TEMP_DIR.write().unwrap() = Some(dir.into());
+}
+
+fn temp_dir() -> std::path::PathBuf {
+    TEMP_DIR.read().unwrap().clone().unwrap_or_else(std::env::temp_dir)
+}
+
+fn parts_ffi(parts: &[(&Shape, &str, Option<[f64; 3]>)]) -> (Vec<std::ffi::CString>, Vec<*const ffi::CadShape>, Vec<f64>) {
+    let names = parts.iter().map(|(_, n, _)| std::ffi::CString::new(n.replace('\0', "")).unwrap_or_default()).collect();
+    let shapes = parts.iter().map(|(s, _, _)| s.ptr()).collect();
+    let colors = parts.iter().flat_map(|(_, _, c)| c.unwrap_or([-1.0; 3])).collect();
+    (names, shapes, colors)
+}
+
 /// Qué va en un componente de un STEP de ensamble: una pieza o un subensamble (su número).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StepComponent {
@@ -1247,11 +1294,8 @@ impl Shape {
 
     /// STEP con varias piezas, cada una con nombre y color opcional (r, g, b en 0..1).
     pub fn parts_to_step(parts: &[(&Shape, &str, Option<[f64; 3]>)]) -> Result<Vec<u8>> {
-        let names: Vec<std::ffi::CString> =
-            parts.iter().map(|(_, n, _)| std::ffi::CString::new(n.replace('\0', "")).unwrap_or_default()).collect();
+        let (names, shapes, colors) = parts_ffi(parts);
         let name_ptrs: Vec<*const std::ffi::c_char> = names.iter().map(|n| n.as_ptr()).collect();
-        let shapes: Vec<*const ffi::CadShape> = parts.iter().map(|(s, _, _)| s.ptr()).collect();
-        let colors: Vec<f64> = parts.iter().flat_map(|(_, _, c)| c.unwrap_or([-1.0; 3])).collect();
         take_bytes(|out, len| unsafe {
             ffi::cad_write_step_parts(shapes.as_ptr(), name_ptrs.as_ptr(), colors.as_ptr(), parts.len() as i32, out, len)
         })
@@ -1332,6 +1376,86 @@ impl Shape {
 
     pub fn from_step(data: &[u8]) -> Result<Shape> {
         wrap(unsafe { ffi::cad_read_step(data.as_ptr(), data.len()) })
+    }
+
+    /// IGES: las caras sueltas se cosen y lo que cierra queda sólido. Con sólidos, la
+    /// forma tiene solo los sólidos; sin ellos, las superficies abiertas; sin caras, las
+    /// curvas (un dibujo 2D, ver [`curves_2d`](Self::curves_2d)).
+    pub fn from_iges(data: &[u8]) -> Result<(Shape, IgesInfo)> {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = temp_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join(format!("pinocchio-{}-{n}.igs", std::process::id()));
+        std::fs::write(&path, data).map_err(|e| Error(format!("no se pudo escribir el IGES temporal: {e}")))?;
+        let c = std::ffi::CString::new(path.to_string_lossy().as_bytes()).map_err(|e| Error(e.to_string()));
+        let mut info = [0.0f64; 5];
+        let shape = c.and_then(|c| wrap(unsafe { ffi::cad_read_iges(c.as_ptr(), info.as_mut_ptr()) }));
+        let _ = std::fs::remove_file(&path);
+        let info = IgesInfo { solids: info[0] as usize, open_surfaces: info[1] as usize, free_edges: info[2] as usize, curves: info[3] as usize, resolution: info[4] };
+        Ok((shape?, info))
+    }
+
+    /// IGES en mm con varias piezas (nombre y color como [`parts_to_step`](Self::parts_to_step)).
+    /// `brep`: sólidos (CAD modernos); si no, caras sueltas (CNC y programas viejos).
+    pub fn parts_to_iges(parts: &[(&Shape, &str, Option<[f64; 3]>)], brep: bool) -> Result<Vec<u8>> {
+        let (names, shapes, colors) = parts_ffi(parts);
+        let name_ptrs: Vec<*const std::ffi::c_char> = names.iter().map(|n| n.as_ptr()).collect();
+        take_bytes(|out, len| unsafe {
+            ffi::cad_write_iges(shapes.as_ptr(), name_ptrs.as_ptr(), colors.as_ptr(), parts.len() as i32, brep as i32, out, len)
+        })
+    }
+
+    pub fn to_iges(&self, brep: bool) -> Result<Vec<u8>> {
+        Self::parts_to_iges(&[(self, "Pieza", None)], brep)
+    }
+
+    /// Las aristas vistas desde arriba (z descartada) como rectas, círculos, arcos,
+    /// elipses y B-splines: lo que entiende un sketch.
+    pub fn curves_2d(&self) -> Result<Vec<Curve2d>> {
+        let bytes = take_bytes(|out, len| unsafe { ffi::cad_curves_2d(self.ptr(), out, len) })?;
+        let d: Vec<f64> = bytes.chunks_exact(8).map(|c| f64::from_ne_bytes(c.try_into().unwrap())).collect();
+        let mut out = Vec::new();
+        let mut i = 0;
+        let bad = || Error("curvas mal armadas".into());
+        let take = |i: &mut usize, n: usize| -> Result<&[f64]> {
+            let s = d.get(*i..*i + n).ok_or_else(bad)?;
+            *i += n;
+            Ok(s)
+        };
+        while i < d.len() {
+            let kind = d[i] as i32;
+            i += 1;
+            out.push(match kind {
+                0 => {
+                    let v = take(&mut i, 4)?;
+                    Curve2d::Line { a: [v[0], v[1]], b: [v[2], v[3]] }
+                }
+                1 => {
+                    let v = take(&mut i, 3)?;
+                    Curve2d::Circle { c: [v[0], v[1]], r: v[2] }
+                }
+                2 => {
+                    let v = take(&mut i, 6)?;
+                    Curve2d::Arc { c: [v[0], v[1]], a: [v[2], v[3]], b: [v[4], v[5]] }
+                }
+                3 => {
+                    let v = take(&mut i, 11)?;
+                    Curve2d::Ellipse { c: [v[0], v[1]], major: [v[2], v[3]], minor: [v[4], v[5]], arc: (v[6] == 0.0).then_some(([v[7], v[8]], [v[9], v[10]])) }
+                }
+                4 => {
+                    let h = take(&mut i, 3)?;
+                    let (degree, np, nk) = (h[0] as usize, h[1] as usize, h[2] as usize);
+                    let p = take(&mut i, 3 * np)?;
+                    let poles = p.chunks_exact(3).map(|c| [c[0], c[1]]).collect();
+                    let weights = p.chunks_exact(3).map(|c| c[2]).collect();
+                    let knots = take(&mut i, nk)?.to_vec();
+                    Curve2d::BSpline { degree, poles, weights, knots }
+                }
+                _ => return Err(bad()),
+            });
+        }
+        Ok(out)
     }
 
     /// Formato nativo de OCCT: exacto y rápido, para guardar formas importadas.

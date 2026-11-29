@@ -4,6 +4,7 @@ pub mod android_files;
 pub mod animation;
 pub mod body_parts;
 pub mod cad;
+pub mod dwg;
 pub mod calibrations;
 pub mod bvh;
 pub mod hdri;
@@ -78,6 +79,11 @@ pub fn run() {
                         std::env::set_var("PINOCCHIO_MCP_LIVE_FILE", dir.join("pinocchio").join("mcp-live.json"));
                     }
                 }
+            }
+            // OCCT lee IGES solo desde un archivo: en Android, en la caché de la app
+            #[cfg(target_os = "android")]
+            if let Ok(dir) = app.path().app_cache_dir() {
+                cad_model::occt::set_temp_dir(dir);
             }
             // Inicializar estado
             app.manage(AppState::new());
@@ -432,6 +438,7 @@ pub fn run() {
             cad::cad_assembly_gear_warnings,
             cad::cad_deviation,
             cad::cad_write_text,
+            dwg::cad_dwg_to_dxf,
             cad::cad_write_bytes,
             cad::cad_write_pdf,
             cad::cad_export,
@@ -448,6 +455,7 @@ pub fn run() {
             cad::cad_library_purchased,
             cad::cad_flat_pattern,
             cad::cad_import_step,
+            cad::cad_iges_drawing,
             cad::cad_part_to_model,
             cad::cad_scan_pick,
             cad::cad_scan_detect,

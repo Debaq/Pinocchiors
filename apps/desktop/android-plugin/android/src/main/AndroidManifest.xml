@@ -26,6 +26,8 @@
                 <data android:mimeType="model/step" />
                 <data android:mimeType="application/step" />
                 <data android:mimeType="application/stp" />
+                <data android:mimeType="model/iges" />
+                <data android:mimeType="application/iges" />
                 <data android:mimeType="model/obj" />
                 <data android:mimeType="model/3mf" />
                 <data android:mimeType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml" />
@@ -47,6 +49,8 @@
                 <data android:mimeType="model/step" />
                 <data android:mimeType="application/step" />
                 <data android:mimeType="application/stp" />
+                <data android:mimeType="model/iges" />
+                <data android:mimeType="application/iges" />
                 <data android:mimeType="model/obj" />
                 <data android:mimeType="model/3mf" />
                 <data android:mimeType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml" />

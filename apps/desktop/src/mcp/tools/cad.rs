@@ -838,13 +838,13 @@ const EXPORT: Tool = Tool {
     name: "cad_export",
     title: "Export a design to a file",
     description: "Writes the parts of a design tab to a file: `step` (exact CAD geometry, for other CAD programs and \
-machining), `stl` / `3mf` (3D printing), `obj`, `ply`, `glb` (meshes). All parts go in one file unless `part` picks \
+machining), `iges` (exact solids for CAD that lacks STEP; `iges-caras` = loose faces for old programs and CNC), `stl` / `3mf` (3D printing), `obj`, `ply`, `glb` (meshes). All parts go in one file unless `part` picks \
 one. Will not replace an existing file without `overwrite: true`. Example: {\"path\": \"/home/me/bracket.step\"}.",
     input: || {
         object(&[
             tab_prop(),
             ("path", string("Absolute path of the file to write; the extension sets the format if `format` is omitted"), true),
-            ("format", one_of("File format (default: from the extension)", &["step", "stl", "3mf", "obj", "ply", "glb"]), false),
+            ("format", one_of("File format (default: from the extension)", &["step", "iges", "iges-caras", "stl", "3mf", "obj", "ply", "glb"]), false),
             ("part", string("Only this part: \"feature:index\" (e.g. \"2:0\") or its name"), false),
             ("overwrite", boolean("Replace the file if it exists (default false)"), false),
         ])
@@ -859,9 +859,13 @@ fn export(ctx: &Ctx, args: &Value) -> Result<Output, Fail> {
         return Err(Fail::new("`path` must be absolute").hint("e.g. /home/me/part.step"));
     }
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
-    let format = arg_str(args, "format").map(str::to_string).unwrap_or(if ext == "stp" { "step".into() } else { ext.clone() });
-    if !["step", "stl", "3mf", "obj", "ply", "glb"].contains(&format.as_str()) {
-        return Err(Fail::new(format!("unknown format \"{format}\"")).hint("use .step, .stl, .3mf, .obj, .ply or .glb, or pass `format`"));
+    let format = arg_str(args, "format").map(str::to_string).unwrap_or(match ext.as_str() {
+        "stp" => "step".into(),
+        "igs" => "iges".into(),
+        _ => ext.clone(),
+    });
+    if !["step", "iges", "iges-caras", "stl", "3mf", "obj", "ply", "glb"].contains(&format.as_str()) {
+        return Err(Fail::new(format!("unknown format \"{format}\"")).hint("use .step, .igs, .stl, .3mf, .obj, .ply or .glb, or pass `format`"));
     }
     if path.exists() && arg_bool(args, "overwrite") != Some(true) {
         return Err(Fail::new(format!("{} already exists", path.display())).hint("pass `overwrite: true` to replace it"));

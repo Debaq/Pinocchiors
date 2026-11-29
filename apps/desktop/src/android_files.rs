@@ -135,6 +135,9 @@ fn sniff_extension(path: &Path) -> Option<&'static str> {
     if starts(b"ISO-10303-21") {
         return Some("step");
     }
+    if crate::cad::looks_like_iges(&head) {
+        return Some("igs");
+    }
     if starts(b"ply\n") || starts(b"ply\r\n") {
         return Some("ply");
     }
@@ -544,6 +547,8 @@ mod tests {
         assert_eq!(sniff_extension(&file("a", &stl)), Some("stl"));
         assert_eq!(sniff_extension(&file("b", b"solid x\n facet normal 0 0 1\n")), Some("stl"));
         assert_eq!(sniff_extension(&file("c", b"ISO-10303-21;\nHEADER;")), Some("step"));
+        let iges = format!("{:<72}S{:>7}\n{:<72}G{:>7}\n", "", 1, "1H,,1H;", 1);
+        assert_eq!(sniff_extension(&file("i", iges.as_bytes())), Some("igs"));
         assert_eq!(sniff_extension(&file("d", b"ply\nformat ascii 1.0\n")), Some("ply"));
         assert_eq!(sniff_extension(&file("e", b"# x\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n")), Some("obj"));
         assert_eq!(sniff_extension(&file("f", b"\x89PNG\r\n")), Some("png"));

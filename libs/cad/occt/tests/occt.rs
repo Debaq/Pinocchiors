@@ -772,3 +772,104 @@ fn helix_parts_with_tkhelix() {
     let top = t.edges.concat().iter().map(|p| p[2]).fold(f64::MIN, f64::max);
     assert_relative_eq!(top, 14.0, epsilon = 1e-3);
 }
+
+#[test]
+fn iges_roundtrip_brep_and_faces() {
+    if !require() {
+        return;
+    }
+    let b = cube(10.0).cut(&Shape::cylinder(Frame::WORLD, 3.0, 10.0).unwrap()).unwrap();
+    let v = b.mass().unwrap().volume;
+    for brep in [true, false] {
+        let bytes = Shape::parts_to_iges(&[(&b, "Pieza ñandú", Some([0.2, 0.4, 0.6]))], brep).unwrap();
+        // Sección de inicio y global de IGES (columna 73)
+        assert_eq!(bytes[72], b'S', "modo {brep}");
+        let (back, info) = Shape::from_iges(&bytes).unwrap();
+        // En modo caras vuelven sueltas y se cosen: tiene que quedar el mismo sólido
+        assert_eq!(info.solids, 1, "modo {brep}: {info:?}");
+        assert_eq!(info.open_surfaces, 0);
+        assert!(back.is_valid());
+        assert_relative_eq!(back.mass().unwrap().volume, v, max_relative = 1e-4);
+    }
+    assert!(Shape::from_iges(b"esto no es un IGES").is_err());
+}
+
+#[test]
+fn iges_open_surface_stays_a_surface() {
+    if !require() {
+        return;
+    }
+    // Caja sin tapa: no cierra, queda como superficie y lo dice
+    let b = cube(10.0);
+    let faces = b.faces().unwrap();
+    let top = faces.iter().position(|f| f.normal[2] > 0.9).unwrap();
+    let rest: Vec<Shape> = (0..faces.len()).filter(|&i| i != top).map(|i| b.face_shape(i).unwrap()).collect();
+    let open = Shape::compound(&rest).unwrap();
+    let bytes = open.to_iges(false).unwrap();
+    let (back, info) = Shape::from_iges(&bytes).unwrap();
+    assert_eq!(info.solids, 0, "{info:?}");
+    assert_eq!(info.open_surfaces, 1);
+    assert_eq!(info.free_edges, 4);
+    assert!(back.solids().unwrap().is_empty());
+    assert_eq!(back.face_count(), 5);
+}
+
+#[test]
+fn iges_drawing_curves_2d() {
+    if !require() {
+        return;
+    }
+    let z = [0.0, 0.0, 1.0];
+    let line = Shape::wire(&[Curve::Line([0.0, 0.0, 0.0], [20.0, 0.0, 0.0])]).unwrap();
+    let circle = Shape::wire(&[Curve::Circle { center: [5.0, 5.0, 0.0], normal: z, radius: 2.0 }]).unwrap();
+    // Arco de (30,0) por (25,5) a (20,0): antihorario de (30,0) a (20,0) alrededor de (25,0)
+    let arc = Shape::wire(&[Curve::Arc([30.0, 0.0, 0.0], [25.0, 5.0, 0.0], [20.0, 0.0, 0.0])]).unwrap();
+    let spline = Shape::wire(&[Curve::Spline(vec![[0.0, 10.0, 0.0], [5.0, 14.0, 0.0], [10.0, 10.0, 0.0]])]).unwrap();
+    let drawing = Shape::compound(&[line, circle, arc, spline]).unwrap();
+    let bytes = drawing.to_iges(true).unwrap();
+    let (back, info) = Shape::from_iges(&bytes).unwrap();
+    assert_eq!(info.solids + info.open_surfaces, 0, "{info:?}");
+    assert_eq!(info.curves, 4);
+    let curves = back.curves_2d().unwrap();
+    assert_eq!(curves.len(), 4, "{curves:?}");
+    let near = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]) < 1e-6;
+    assert!(curves.iter().any(|c| matches!(c, Curve2d::Line { a, b } if (near(*a, [0.0, 0.0]) && near(*b, [20.0, 0.0])) || (near(*b, [0.0, 0.0]) && near(*a, [20.0, 0.0])))));
+    assert!(curves.iter().any(|c| matches!(c, Curve2d::Circle { c, r } if near(*c, [5.0, 5.0]) && (r - 2.0).abs() < 1e-9)));
+    assert!(curves.iter().any(|c| matches!(c, Curve2d::Arc { c, a, b } if near(*c, [25.0, 0.0]) && near(*a, [30.0, 0.0]) && near(*b, [20.0, 0.0]))), "{curves:?}");
+    let Some(Curve2d::BSpline { degree, poles, weights, knots }) = curves.iter().find(|c| matches!(c, Curve2d::BSpline { .. })) else { panic!("sin spline") };
+    assert_eq!(knots.len(), poles.len() + degree + 1);
+    assert_eq!(weights.len(), poles.len());
+    assert!(near(poles[0], [0.0, 10.0]) && near(*poles.last().unwrap(), [10.0, 10.0]));
+}
+
+#[test]
+fn iges_in_inches_arrives_in_mm() {
+    if !require() {
+        return;
+    }
+    // El mismo archivo diciendo que sus números son pulgadas (unidad 1, "IN")
+    let mm = String::from_utf8(cube(1.0).to_iges(true).unwrap()).unwrap();
+    assert!(mm.contains(",2,2HMM,"));
+    let inches = mm.replacen(",2,2HMM,", ",1,2HIN,", 1);
+    let (back, _) = Shape::from_iges(inches.as_bytes()).unwrap();
+    let m = back.mass().unwrap();
+    assert_relative_eq!(m.bbox_max[0] - m.bbox_min[0], 25.4, max_relative = 1e-6);
+}
+
+#[test]
+fn iges_faces_with_gaps_get_sewn() {
+    if !require() {
+        return;
+    }
+    // Caras sueltas con la tapa corrida 5 µm: un IGES típico de programas viejos
+    let b = cube(20.0);
+    let faces = b.faces().unwrap();
+    let top = faces.iter().position(|f| f.normal[2] > 0.9).unwrap();
+    let mut loose: Vec<Shape> = (0..faces.len()).filter(|&i| i != top).map(|i| b.face_shape(i).unwrap()).collect();
+    loose.push(b.face_shape(top).unwrap().transform([[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.005]]).unwrap());
+    let bytes = Shape::compound(&loose).unwrap().to_iges(false).unwrap();
+    let (back, info) = Shape::from_iges(&bytes).unwrap();
+    assert_eq!(info.solids, 1, "{info:?}");
+    assert!(back.is_valid());
+    assert_relative_eq!(back.mass().unwrap().volume, 8000.0, max_relative = 1e-3);
+}

@@ -127,6 +127,15 @@
 #include <Poly_Triangulation.hxx>
 #include <STEPControl_Reader.hxx>
 #include <STEPControl_Writer.hxx>
+#include <IGESControl_Controller.hxx>
+#include <IGESControl_Reader.hxx>
+#include <IGESCAFControl_Writer.hxx>
+#include <IGESData_GlobalSection.hxx>
+#include <IGESData_IGESModel.hxx>
+#include <Interface_Static.hxx>
+#include <Geom_Circle.hxx>
+#include <Geom_Ellipse.hxx>
+#include <GeomConvert.hxx>
 #include <ShapeFix_Face.hxx>
 #include <ShapeFix_Shape.hxx>
 #include <Standard_Failure.hxx>
@@ -3675,6 +3684,222 @@ CadShape* cad_read_step(const uint8_t* data, size_t len) {
         TopoDS_Shape s = r.OneShape();
         if (s.IsNull()) throw Standard_Failure("el archivo STEP no tiene formas");
         return wrap(s);
+    });
+}
+
+// Diagonal de la caja de una forma (0 si está vacía).
+static double diagonal_of(const TopoDS_Shape& s) {
+    Bnd_Box box;
+    BRepBndLib::Add(s, box);
+    if (box.IsVoid()) return 0.0;
+    return std::sqrt(box.SquareExtent());
+}
+
+// Une las caras con `tol`: los sólidos que cierren y las conchas abiertas que quedan.
+static void sew_faces(const std::vector<TopoDS_Shape>& faces, double tol, std::vector<TopoDS_Shape>& solids,
+                      std::vector<TopoDS_Shape>& open, int& free_edges) {
+    BRepBuilderAPI_Sewing sew(tol);
+    for (const auto& f : faces) sew.Add(f);
+    sew.Perform();
+    TopoDS_Shape sewed = sew.SewedShape();
+    free_edges = sew.NbFreeEdges();
+    if (sewed.IsNull()) return;
+    BRep_Builder b;
+    std::vector<TopoDS_Shell> shells;
+    for (TopExp_Explorer ex(sewed, TopAbs_SHELL); ex.More(); ex.Next()) shells.push_back(TopoDS::Shell(ex.Current()));
+    for (TopExp_Explorer ex(sewed, TopAbs_FACE, TopAbs_SHELL); ex.More(); ex.Next()) {
+        TopoDS_Shell sh;
+        b.MakeShell(sh);
+        b.Add(sh, ex.Current());
+        sh.Closed(BRep_Tool::IsClosed(sh));
+        shells.push_back(sh);
+    }
+    for (const TopoDS_Shell& shell : shells) {
+        if (BRep_Tool::IsClosed(shell)) {
+            ShapeFix_Solid fix;
+            TopoDS_Solid sol = fix.SolidFromShell(shell);
+            // Nunca un sólido falso: si no queda válido, sigue como superficie
+            if (!sol.IsNull() && BRepCheck_Analyzer(sol).IsValid()) {
+                solids.push_back(sol);
+                continue;
+            }
+        }
+        open.push_back(shell);
+    }
+}
+
+// El traductor IGES usa estado global (Interface_Static, el controlador): de a uno.
+static std::mutex g_iges;
+
+CadShape* cad_read_iges(const char* path, double* info) {
+    quiet_messages();
+    std::lock_guard<std::mutex> lock(g_iges);
+    return guard("leer IGES", (CadShape*)nullptr, [&] {
+        for (int i = 0; i < 5; i++) info[i] = 0;
+        IGESControl_Reader r;
+        if (r.ReadFile(path) != IFSelect_RetDone) throw Standard_Failure("archivo IGES ilegible");
+        // Lo que el archivo marca como oculto no entra
+        r.SetReadVisible(Standard_True);
+        double res_mm = 0;
+        if (Handle(IGESData_IGESModel) m = r.IGESModel(); !m.IsNull()) {
+            const IGESData_GlobalSection& g = m->GlobalSection();
+            res_mm = g.Resolution() * g.UnitValue() * 1000.0;
+        }
+        r.TransferRoots();
+        TopoDS_Shape s = r.OneShape();
+        if (s.IsNull()) throw Standard_Failure("el archivo IGES no tiene formas");
+        // Sólidos que ya vienen armados, caras sueltas y curvas sueltas
+        std::vector<TopoDS_Shape> solids, faces, open, curves;
+        for (TopExp_Explorer ex(s, TopAbs_SOLID); ex.More(); ex.Next()) solids.push_back(ex.Current());
+        for (TopExp_Explorer ex(s, TopAbs_FACE, TopAbs_SOLID); ex.More(); ex.Next()) faces.push_back(ex.Current());
+        for (TopExp_Explorer ex(s, TopAbs_EDGE, TopAbs_FACE); ex.More(); ex.Next()) curves.push_back(ex.Current());
+        int free_edges = 0;
+        if (!faces.empty()) {
+            // Tolerancia de costura: la resolución del archivo, limitada por el tamaño de la pieza
+            const double diag = std::max(diagonal_of(s), 1e-3);
+            const double lo = diag * 1e-6, hi = diag * 1e-3;
+            double tol = std::clamp(res_mm > 0 ? res_mm : diag * 1e-5, lo, hi);
+            std::vector<TopoDS_Shape> sol_a, open_a;
+            sew_faces(faces, tol, sol_a, open_a, free_edges);
+            // Si quedó abierto, de nuevo con rendijas 10 veces más grandes, hasta el tope
+            while (!open_a.empty() && tol < hi) {
+                tol = std::min(tol * 10, hi);
+                std::vector<TopoDS_Shape> sol_b, open_b;
+                int free_b = 0;
+                sew_faces(faces, tol, sol_b, open_b, free_b);
+                if (free_b < free_edges || (free_b == free_edges && sol_b.size() > sol_a.size())) {
+                    sol_a.swap(sol_b);
+                    open_a.swap(open_b);
+                    free_edges = free_b;
+                }
+            }
+            solids.insert(solids.end(), sol_a.begin(), sol_a.end());
+            open = open_a;
+        }
+        info[0] = static_cast<double>(solids.size());
+        info[1] = static_cast<double>(open.size());
+        info[2] = static_cast<double>(free_edges);
+        info[3] = static_cast<double>(curves.size());
+        info[4] = res_mm;
+        BRep_Builder b;
+        TopoDS_Compound out;
+        b.MakeCompound(out);
+        // Sólidos y superficies juntos no se pueden unir ni restar: con sólidos, solo ellos
+        // (info[1] dice cuántas superficies quedaron fuera); sin caras, las curvas
+        if (!solids.empty()) {
+            if (solids.size() == 1) return wrap(solids[0]);
+            for (const auto& x : solids) b.Add(out, x);
+        } else if (!open.empty()) {
+            if (open.size() == 1) return wrap(open[0]);
+            for (const auto& x : open) b.Add(out, x);
+        } else if (!curves.empty()) {
+            for (const auto& x : curves) b.Add(out, x);
+        } else {
+            throw Standard_Failure("el archivo IGES no tiene caras ni curvas");
+        }
+        return wrap(out);
+    });
+}
+
+int32_t cad_write_iges(const CadShape* const* shapes, const char* const* names, const double* colors, int32_t n,
+                       int32_t brep, uint8_t** out, size_t* len) {
+    quiet_messages();
+    std::lock_guard<std::mutex> lock(g_iges);
+    return guard("escribir IGES", 0, [&] {
+        IGESControl_Controller::Init();
+        Interface_Static::SetCVal("write.iges.unit", "MM");
+        Interface_Static::SetIVal("write.iges.brep.mode", brep ? 1 : 0);
+        Handle(XCAFApp_Application) app = XCAFApp_Application::GetApplication();
+        Handle(TDocStd_Document) doc;
+        app->NewDocument("MDTV-XCAF", doc);
+        Handle(XCAFDoc_ShapeTool) st = XCAFDoc_DocumentTool::ShapeTool(doc->Main());
+        Handle(XCAFDoc_ColorTool) ct = XCAFDoc_DocumentTool::ColorTool(doc->Main());
+        for (int i = 0; i < n; i++) {
+            TDF_Label l = st->AddShape(shapes[i]->s, Standard_False);
+            TDataStd_Name::Set(l, TCollection_ExtendedString(names[i], Standard_True));
+            const double* c = colors + 3 * i;
+            if (c[0] >= 0) ct->SetColor(l, Quantity_Color(c[0], c[1], c[2], Quantity_TOC_sRGB), XCAFDoc_ColorGen);
+        }
+        IGESCAFControl_Writer w;
+        w.SetNameMode(Standard_True);
+        w.SetColorMode(Standard_True);
+        if (!w.Transfer(doc)) throw Standard_Failure("no se pudieron traducir las piezas a IGES");
+        w.ComputeModel();
+        std::ostringstream os;
+        if (!w.Write(os)) throw Standard_Failure("no se pudo escribir IGES");
+        app->Close(doc);
+        return give_bytes(os.str(), out, len);
+    });
+}
+
+// Curva vista desde arriba (z descartada), como lo que entiende un sketch. Registros:
+// 0 recta (x0 y0 x1 y1) · 1 círculo (cx cy r) · 2 arco antihorario (cx cy ax ay bx by)
+// 3 elipse (cx cy mayor_x mayor_y menor_x menor_y entera sx sy ex ey)
+// 4 B-spline (grado, polos, nudos, x y w por polo, nudos sueltos)
+int32_t cad_curves_2d(const CadShape* s, uint8_t** out, size_t* len) {
+    return guard("leer curvas", 0, [&] {
+        std::vector<double> d;
+        const TopTools_IndexedMapOfShape edges = map_of(s->s, TopAbs_EDGE);
+        const double up = 1.0 - 1e-9;
+        for (int i = 1; i <= edges.Extent(); i++) {
+            const TopoDS_Edge& e = TopoDS::Edge(edges(i));
+            double f, l;
+            Handle(Geom_Curve) c = BRep_Tool::Curve(e, f, l);
+            if (c.IsNull()) continue;
+            while (c->IsKind(STANDARD_TYPE(Geom_TrimmedCurve))) c = Handle(Geom_TrimmedCurve)::DownCast(c)->BasisCurve();
+            const gp_Pnt p0 = c->Value(f), p1 = c->Value(l);
+            if (c->IsKind(STANDARD_TYPE(Geom_Line))) {
+                // Una recta vertical, vista desde arriba, es un punto
+                if (std::hypot(p1.X() - p0.X(), p1.Y() - p0.Y()) < 1e-9) continue;
+                d.insert(d.end(), {0, p0.X(), p0.Y(), p1.X(), p1.Y()});
+                continue;
+            }
+            const bool whole = std::abs(l - f - 2 * M_PI) < 1e-9;
+            if (Handle(Geom_Circle) ci = Handle(Geom_Circle)::DownCast(c); !ci.IsNull() && std::abs(ci->Axis().Direction().Z()) > up) {
+                const gp_Pnt o = ci->Location();
+                if (whole) {
+                    d.insert(d.end(), {1, o.X(), o.Y(), ci->Radius()});
+                } else {
+                    const bool ccw = ci->Axis().Direction().Z() > 0;
+                    const gp_Pnt& a = ccw ? p0 : p1;
+                    const gp_Pnt& b = ccw ? p1 : p0;
+                    d.insert(d.end(), {2, o.X(), o.Y(), a.X(), a.Y(), b.X(), b.Y()});
+                }
+                continue;
+            }
+            if (Handle(Geom_Ellipse) el = Handle(Geom_Ellipse)::DownCast(c); !el.IsNull() && std::abs(el->Axis().Direction().Z()) > up) {
+                const gp_Ax2 ax = el->Position();
+                const gp_Pnt o = ax.Location();
+                const gp_Vec mj = gp_Vec(ax.XDirection()) * el->MajorRadius(), mn = gp_Vec(ax.YDirection()) * el->MinorRadius();
+                const bool ccw = ax.Direction().Z() > 0;
+                const gp_Pnt& a = ccw ? p0 : p1;
+                const gp_Pnt& b = ccw ? p1 : p0;
+                d.insert(d.end(), {3, o.X(), o.Y(), o.X() + mj.X(), o.Y() + mj.Y(), o.X() + mn.X(), o.Y() + mn.Y(), whole ? 1.0 : 0.0, a.X(), a.Y(), b.X(), b.Y()});
+                continue;
+            }
+            // Lo demás (y los círculos inclinados) como B-spline: proyectar los polos es exacto
+            Handle(Geom_BSplineCurve) bs = Handle(Geom_BSplineCurve)::DownCast(c);
+            if (!bs.IsNull()) {
+                bs = Handle(Geom_BSplineCurve)::DownCast(bs->Copy());
+                if (bs->IsPeriodic()) bs->SetNotPeriodic();
+                if (f > bs->FirstParameter() + 1e-12 || l < bs->LastParameter() - 1e-12) bs->Segment(f, l);
+            } else {
+                bs = GeomConvert::CurveToBSplineCurve(new Geom_TrimmedCurve(c, f, l));
+                if (bs.IsNull()) continue;
+                if (bs->IsPeriodic()) bs->SetNotPeriodic();
+            }
+            const int np = bs->NbPoles();
+            TColStd_Array1OfReal flat(1, bs->NbKnots() == 0 ? 1 : np + bs->Degree() + 1);
+            bs->KnotSequence(flat);
+            d.insert(d.end(), {4, static_cast<double>(bs->Degree()), static_cast<double>(np), static_cast<double>(flat.Length())});
+            for (int k = 1; k <= np; k++) {
+                const gp_Pnt p = bs->Pole(k);
+                d.insert(d.end(), {p.X(), p.Y(), bs->Weight(k)});
+            }
+            for (int k = flat.Lower(); k <= flat.Upper(); k++) d.push_back(flat(k));
+        }
+        std::string bytes(reinterpret_cast<const char*>(d.data()), d.size() * sizeof(double));
+        return give_bytes(bytes, out, len);
     });
 }
 

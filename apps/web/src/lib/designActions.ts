@@ -5,6 +5,7 @@ import { createSignal } from "solid-js";
 import { t as tr } from "./i18n.ts";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "./files";
+import { tBackend } from "./i18nBackend";
 import {
   METRIC_HOLES,
   boltLengthFor,
@@ -848,12 +849,20 @@ export function createDesignActions(store: CadStore, ui: CadUi) {
   const importStep = async () => {
     if (choosingStep) return;
     choosingStep = true;
-    const path = await open({ filters: [{ name: "STEP", extensions: ["step", "stp"] }], multiple: false }).finally(() => (choosingStep = false));
+    const path = await open({
+      filters: [
+        { name: "STEP / IGES", extensions: ["step", "stp", "igs", "iges"] },
+        { name: "STEP", extensions: ["step", "stp"] },
+        { name: "IGES", extensions: ["igs", "iges"] },
+      ],
+      multiple: false,
+    }).finally(() => (choosingStep = false));
     if (typeof path !== "string") return;
     try {
-      await store.importStep(path);
+      const note = await store.importStep(path);
+      if (note) say(tBackend(note));
     } catch (e) {
-      say(String(e));
+      say(tBackend(String(e)));
     }
   };
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Compila OpenCASCADE estático y mínimo para el CAD de Pinocchio (cad-occt).
 #
-# Solo modelado + STEP: sin visualización, Draw, OpenGL, freetype ni X11. Al
+# Solo modelado + STEP e IGES: sin visualización, Draw, OpenGL, freetype ni X11. Al
 # enlazar estático entran solo los objetos que usa el puente, así que la app
 # no arrastra la parte gráfica de OCCT.
 #
@@ -31,7 +31,7 @@ if [[ ! -d "$SRC" ]]; then
 fi
 
 # Toolkits que usa el puente (cpp/cad_occt.cpp); CMake agrega sus dependencias.
-TOOLKITS="TKDESTEP;TKFeat;TKOffset;TKFillet;TKBool;TKBO;TKMesh;TKShHealing;TKPrim;TKTopAlgo"
+TOOLKITS="TKDEIGES;TKDESTEP;TKFeat;TKOffset;TKFillet;TKBool;TKBO;TKMesh;TKShHealing;TKPrim;TKTopAlgo"
 
 cmake -S "$SRC" -B build -G "${CMAKE_GENERATOR:-Unix Makefiles}" \
   -DCMAKE_BUILD_TYPE=Release \

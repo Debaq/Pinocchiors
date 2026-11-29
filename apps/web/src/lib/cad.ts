@@ -1052,7 +1052,7 @@ export type FeatureKind =
   /** Mueve o gira piezas enteras (vacío = todas); `copy` deja las originales y agrega las copias */
   | { type: "transform"; parts: PartId[]; motion: Motion; copy: boolean }
   | { type: "split"; plane: PlaneSpec; flip: boolean }
-  | { type: "import"; format: "step" | "brep"; data: number[]; op: BodyOp }
+  | { type: "import"; format: "step" | "brep" | "iges"; data: number[]; op: BodyOp }
   /** Piezas de otra pestaña de diseño (`parts` vacío = todas), en la configuración por nombre; se rehacen cuando cambia el original */
   | { type: "derived"; studio: number; parts?: PartId[]; configuration?: string | null; op: BodyOp }
   /**
@@ -5938,6 +5938,10 @@ export function createCadStore() {
     defineSketch: (sketch: Sketch, relations: boolean) => invoke<SketchConstraint[]>("cad_sketch_define", { sketch, relations }),
     /** Relaciones casi cumplidas, sin cotas (horizontales, verticales, tangencias…) */
     detectRelations: (sketch: Sketch) => invoke<SketchConstraint[]>("cad_sketch_relations", { sketch }),
+    /** DWG → DXF con un conversor instalado en el equipo (ODA File Converter o LibreDWG) */
+    dwgToDxf: async (bytes: Uint8Array) => new Uint8Array(await invoke<ArrayBuffer>("cad_dwg_to_dxf", bytes)),
+    /** Las curvas de un IGES de dibujo, vistas desde arriba (formas de sketchFiles) */
+    igesDrawing: (bytes: Uint8Array) => invoke<import("./sketchFiles").Shape[]>("cad_iges_drawing", bytes),
 
     /** Exporta el diseño (todas las piezas, o solo `part`) */
     /** Con `assembly`, las instancias del ensamble en su lugar */
@@ -6069,14 +6073,18 @@ export function createCadStore() {
       });
     },
 
-    async importStep(path: string, op: BodyOp = "join") {
+    /** STEP o IGES (el backend lo reconoce por el contenido); devuelve el aviso de la operación nueva, si tiene */
+    async importStep(path: string, op: BodyOp = "join"): Promise<string | undefined> {
       // El backend cambia el documento y descarta el borrador
       setDraft(undefined);
       setSelected(undefined);
       setBusy(true);
       try {
-        await apply(await invoke<CadResult>("cad_import_step", { path, op }));
+        const r = await invoke<CadResult>("cad_import_step", { path, op });
+        await apply(r);
         await store.syncDocument();
+        const last = r.status[r.status.length - 1];
+        return last && (last.state === "warning" || last.state === "error") ? last.message : undefined;
       } finally {
         setBusy(false);
       }

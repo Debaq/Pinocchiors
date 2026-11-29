@@ -3,12 +3,12 @@ import { Button, Checkbox, Hint, Select, Slider, Tooltip } from "../ui";
 import * as Icons from "../icons";
 import { t } from "../../lib/i18n";
 
-export type ExportFormat = "png" | "jpeg" | "webp" | "step" | "glb" | "gltf" | "obj" | "stl" | "3mf" | "ply" | "usdz" | "usda" | "bvh" | "json";
+export type ExportFormat = "png" | "jpeg" | "webp" | "step" | "iges" | "iges-caras" | "glb" | "gltf" | "obj" | "stl" | "3mf" | "ply" | "usdz" | "usda" | "bvh" | "json";
 
 /** Formatos que llevan el esqueleto sin modelo */
 export const SKELETON_FORMATS: ExportFormat[] = ["glb", "gltf", "bvh"];
 /** Formatos del sólido de Diseñar */
-export const DESIGN_FORMATS: ExportFormat[] = ["step", "stl", "3mf", "obj", "ply", "glb"];
+export const DESIGN_FORMATS: ExportFormat[] = ["step", "iges", "iges-caras", "stl", "3mf", "obj", "ply", "glb"];
 export type WebPreset = "none" | "balanced" | "light" | "custom";
 
 export interface ExportOptions {
@@ -79,6 +79,8 @@ interface FormatEntry {
 
 const FORMATS: FormatEntry[] = [
   { id: "step", name: "STEP", hint: "Sólido exacto para otros programas de CAD (FreeCAD, Onshape, Fusion, SolidWorks)." },
+  { id: "iges", name: "IGES", hint: "Sólido exacto en el formato de antes de STEP, para programas que no abren STEP." },
+  { id: "iges-caras", name: "IGES (caras)", hint: "Caras sueltas, como lo esperan las máquinas CNC y los programas viejos." },
   { id: "glb", name: "GLB", hint: "Web, juegos y AR. Un solo archivo con texturas, rig y animaciones." },
   { id: "gltf", name: "glTF", hint: "Como GLB, pero en JSON + .bin separados: fácil de inspeccionar." },
   { id: "usdz", name: "USDZ", hint: "AR en iPhone/iPad (Quick Look). Conserva el rig." },
@@ -167,6 +169,8 @@ export const ExportStep: Component<ExportStepProps> = (props) => {
     props.design
       ? !DESIGN_FORMATS.includes(id)
       : id === "step" ||
+        id === "iges" ||
+        id === "iges-caras" ||
         (id === "json" && !props.autorigComplete) ||
         (id === "bvh" && !props.hasSkeleton) ||
         (props.skeletonOnly === true && !SKELETON_FORMATS.includes(id));

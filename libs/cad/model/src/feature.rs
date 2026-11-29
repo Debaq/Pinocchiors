@@ -1008,6 +1008,8 @@ impl<'de> Deserialize<'de> for ScanBodyMesh {
 pub enum ImportFormat {
     Step,
     Brep,
+    /// Las caras sueltas se cosen al leer (ver `Shape::from_iges`).
+    Iges,
 }
 
 /// Piezas traídas de otra pestaña de diseño (como *Derived* de Onshape): se

@@ -804,7 +804,7 @@ export const escenarios = {
     const regions0 = await b.eval(`window.__cadUi.session().regions.length`);
     const dxf = ["0", "SECTION", "2", "ENTITIES", "0", "LWPOLYLINE", "90", "4", "70", "1", "10", "40", "20", "0", "10", "60", "20", "0", "10", "60", "20", "20", "10", "40", "20", "20", "0", "ENDSEC", "0", "EOF"].join("\n");
     await giveFile("cuadrado.dxf", dxf);
-    await b.clickText("Importar DXF…");
+    await b.clickText("Importar DXF, DWG o IGES…");
     await sleep(1500);
     if ((await b.eval(`window.__cadUi.session().regions.length`)) !== regions0 + 1) throw new Error("el DXF no dio una región");
     // Exportar DXF y SVG del sketch

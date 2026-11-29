@@ -68,6 +68,9 @@ int32_t cad_tessellate(const CadShape* s, double l, double a, CadMesh* o) { (voi
 void cad_mesh_free(CadMesh* m) { (void)m; }
 int32_t cad_write_step(const CadShape* s, uint8_t** o, size_t* l) { (void)s; (void)o; (void)l; FAIL_INT; }
 CadShape* cad_read_step(const uint8_t* d, size_t l) { (void)d; (void)l; FAIL_PTR; }
+CadShape* cad_read_iges(const char* p, double* i) { (void)p; (void)i; FAIL_PTR; }
+int32_t cad_write_iges(const CadShape* const* s, const char* const* nm, const double* c, int32_t n, int32_t b, uint8_t** o, size_t* l) { (void)s; (void)nm; (void)c; (void)n; (void)b; (void)o; (void)l; FAIL_INT; }
+int32_t cad_curves_2d(const CadShape* s, uint8_t** o, size_t* l) { (void)s; (void)o; (void)l; FAIL_INT; }
 int32_t cad_write_brep(const CadShape* s, uint8_t** o, size_t* l) { (void)s; (void)o; (void)l; FAIL_INT; }
 CadShape* cad_read_brep(const uint8_t* d, size_t l) { (void)d; (void)l; FAIL_PTR; }
 void cad_bytes_free(uint8_t* p) { (void)p; }
