@@ -153,6 +153,8 @@ Works on the active mesh model (import one, or `mesh_from_part` for a CAD part).
 3. `print_orient` — lays it on the face that needs the least support.
 4. Too big → `print_cut` (pieces that fit, flat cuts) and `print_joints` (pegs and holes between the pieces, with the
    clearance for the printer and material). Look at them with `view` {\"show\": \"pieces\"}.
+   Poseable figure → `print_articulate` (ball, hinge, swivel or link joints at points inside the limbs: the band
+   around each joint is replaced by a snap-fit mechanism; pieces are numbered).
 5. `print_plates` {\"path\": \"/abs/plate.3mf\"} — arranges the pieces on beds and writes one file per plate (optional
    hollowing with `hollow_wall` and a drain hole).
 Or all at once: `print_prepare` (check → cut if needed → joints → hollow → plates), which reports each step.

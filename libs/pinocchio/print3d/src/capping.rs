@@ -8,7 +8,7 @@ use pinocchio_math::{Real, Vector3};
 
 use crate::contact::plane_basis;
 
-type P2 = (Real, Real);
+pub(crate) type P2 = (Real, Real);
 
 /// Triángulos que cierran el corte, antihorarios mirando contra `normal`
 /// (es decir, con su normal exterior igual a `normal`)
@@ -53,7 +53,7 @@ pub(crate) fn cap_triangles(segments: &[(Vector3, Vector3)], normal: Vector3, or
 }
 
 /// Encadena segmentos sueltos en contornos cerrados
-fn build_loops(segments: &[(Vector3, Vector3)], tol: Real) -> Vec<Vec<Vector3>> {
+pub(crate) fn build_loops(segments: &[(Vector3, Vector3)], tol: Real) -> Vec<Vec<Vector3>> {
     use std::collections::HashMap;
     let cell = tol.max(1e-12) * 4.0;
     let key = |p: &Vector3| ((p.x() / cell).floor() as i64, (p.y() / cell).floor() as i64, (p.z() / cell).floor() as i64);
@@ -125,7 +125,7 @@ fn build_loops(segments: &[(Vector3, Vector3)], tol: Real) -> Vec<Vec<Vector3>> 
     loops
 }
 
-fn signed_area(p: &[P2]) -> Real {
+pub(crate) fn signed_area(p: &[P2]) -> Real {
     let mut s = 0.0;
     for i in 0..p.len() {
         let (a, b) = (p[i], p[(i + 1) % p.len()]);
@@ -134,7 +134,7 @@ fn signed_area(p: &[P2]) -> Real {
     s * 0.5
 }
 
-fn point_in_polygon(p: P2, poly: &[P2]) -> bool {
+pub(crate) fn point_in_polygon(p: P2, poly: &[P2]) -> bool {
     let mut inside = false;
     let mut j = poly.len() - 1;
     for i in 0..poly.len() {

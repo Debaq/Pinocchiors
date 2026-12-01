@@ -351,6 +351,10 @@ import type {
 } from "./components/panels/Print3DPanel";
 import { defaultPrep, jointShapeConfig } from "./components/panels/PrintPrepPanel";
 import { prepPlateInput, prepPrinter } from "./components/panels/Print3DPanel";
+import type { ArticulatePanelProps } from "./components/panels/ArticulatePanel";
+import { decodeRigMesh, gizmoPlacement, poseMatrices, turnFromGizmo, type RigView } from "./lib/articulatedPose";
+import { hingeTurnDeg, poseTurns, proposeJoints } from "./lib/articulatedProposals";
+import { applyJoints, bandOverlay, DEFAULT_MECHANISM, maxMechanismMm, measureBend, previewBand, straightenBand, suggestBand, type BandItem, type BandView, type V3 as BandV3 } from "./lib/articulated";
 import { planeQuad, uiBounds } from "./lib/printCuts.ts";
 import { defaultSkinImage, type SkinEstimate, type SkinImageSettings, type SkinPattern, type SkinZone } from "./components/panels/SkinPanel";
 import { DESIGN_FORMATS, IMAGE_FORMATS, SKELETON_FORMATS, defaultExportOptions, formatBytes, type ExportOptions } from "./components/steps/ExportStep";
@@ -551,6 +555,8 @@ const REPLAYABLE = new Set([
   "remesh_apply",
   // La piel lleva su zona guardada por lugar (`region`): al rehacerla se busca en la malla nueva
   "apply_print_skin",
+  // Las articulaciones llevan sus franjas en la escena: se vuelven a armar sobre la malla nueva
+  "articulated_apply",
 ]);
 
 /** Pasos deshacibles en curso que graban sus comandos (el último es el que graba) */
@@ -1275,6 +1281,20 @@ export const App: Component = () => {
 
   // Orientación: qué se elige con el clic y los planos candidatos a piso
   const [placementMode, setPlacementMode] = createSignal<PlacementMode | undefined>();
+  // Fabricar → Articular: franjas de las articulaciones (PLAN_ARTICULADOS)
+  const [bands, setBands] = createSignal<BandItem[]>([]);
+  const [bandSelected, setBandSelected] = createSignal<number | null>(null);
+  const [bandMode, setBandMode] = createSignal<"translate" | "rotate">("translate");
+  const [bandBusy, setBandBusy] = createSignal(false);
+  // Probar el movimiento de las piezas armadas (A4)
+  const [articApplied, setArticApplied] = createSignal(false);
+  const [articTest, setArticTest] = createSignal<{ rig: RigView; pieces: { positions: Float32Array; indices: Uint32Array }[] } | null>(null);
+  const [articTurns, setArticTurns] = createSignal<THREE.Quaternion[]>([]);
+  const [articJoint, setArticJoint] = createSignal<number | null>(null);
+  const [articColliding, setArticColliding] = createSignal<ReadonlySet<number>>(new Set());
+  const [articHits, setArticHits] = createSignal<string | null>(null);
+  /** Hueso de cada articulación armada (las que salieron del esqueleto), en el orden de armado */
+  const [articLinks, setArticLinks] = createSignal<({ bone: number; childBone: number } | null)[]>([]);
   const [floorCandidates, setFloorCandidates] = createSignal<FloorCandidate[]>([]);
   const [centerOfMass, setCenterOfMass] = createSignal<THREE.Vector3 | undefined>();
   // Centro del gizmo del modelo: para girar/escalar y para mover
@@ -3253,6 +3273,10 @@ export const App: Component = () => {
     setCanUndoUnwrap(false);
     setMeshAnalysis(undefined);
     setSubdivideResult(undefined);
+    setBands([]);
+    setBandSelected(null);
+    setArticApplied(false);
+    setArticTest(null);
     setPrintReadiness(undefined);
     setPrintOrientations(undefined);
     setJointsReport(undefined);
@@ -6302,6 +6326,7 @@ export const App: Component = () => {
   /** Lo que reciben el panel derecho de Fabricar y su panel izquierdo */
   const fabProps = (): Print3DStepProps => ({
     onTune: () => setTuneOpen(true),
+    articulate: meshLoaded() ? articulateProps() : undefined,
     onAnalyze: handleAnalyzePrint3d,
     onScale: handleScaleForPrint,
     onUndoScale: handleUndoPrintScale,
@@ -6909,6 +6934,256 @@ export const App: Component = () => {
     return zoneNormal(positions, data.indices, new THREE.Vector3(...pick.point), radius) ?? new THREE.Vector3(...pick.normal);
   };
 
+  // ── Articular: franjas ──
+  const runBand = async <T,>(task: () => Promise<T>): Promise<T | undefined> => {
+    setBandBusy(true);
+    try {
+      return await task();
+    } catch (e) {
+      setStatusMessage(tBackend(String(e)));
+      return undefined;
+    } finally {
+      setBandBusy(false);
+    }
+  };
+  const replaceBand = (index: number, view: BandView) => setBands((list) => list.map((b, k) => (k === index ? { ...b, view, bend: undefined } : b)));
+  /** Holgura y pared de la impresora y el material elegidos */
+  const jointFit = () => {
+    const fab = fabInfo();
+    return { clearance: fab?.normal ?? 0.3, minWall: Math.max(fab?.min_wall ?? 1.6, 1.2) };
+  };
+  const addBandAt = async (point: BandV3, normal: BandV3) => {
+    const view = await runBand(() => suggestBand(point, normal));
+    if (!view) return;
+    // Lo mismo que la última, para no elegirlo de nuevo en cada articulación
+    const mech = bands()[bands().length - 1]?.mech ?? DEFAULT_MECHANISM;
+    setBands((list) => [...list, { view, mech: { ...mech } }]);
+    setBandSelected(bands().length - 1);
+  };
+  const handleApplyJoints = async () => {
+    if (
+      subdivideResult() &&
+      !(await confirmAction({
+        title: t("Aplicar articulaciones"),
+        message: t("El modelo ya está cortado en piezas. Al aplicar las articulaciones esas piezas se reemplazan por las nuevas."),
+        confirmLabel: t("Aplicar y reemplazar"),
+        danger: true,
+      }))
+    )
+      return;
+    const { clearance, minWall } = jointFit();
+    await undoable(async (done) => {
+      const result = await runBand(() => busy(t("Armando las articulaciones..."), () => applyJoints(bands(), clearance, minWall)));
+      if (!result) return;
+      done(t("Aplicar articulaciones"));
+      setSubdivideResult(result);
+      setJointsReport(undefined);
+      setPlateResult(undefined);
+      setPlatePreview(undefined);
+      setPiecesViewOn(true);
+      setArticApplied(true);
+      setArticTest(null);
+      setArticLinks(bands().map((b) => (b.bone !== undefined && b.childBone !== undefined ? { bone: b.bone, childBone: b.childBone } : null)));
+      setStatusMessage(t("Articulaciones listas: {n} piezas", { n: result.piece_count }));
+    });
+  };
+  const articulateProps = (): ArticulatePanelProps => ({
+    bands: bands(),
+    selected: bandSelected(),
+    picking: placementMode() === "band",
+    busy: bandBusy(),
+    mode: bandMode(),
+    onAdd: () => setPlacementMode("band"),
+    onCancelPick: () => setPlacementMode(undefined),
+    onSelect: setBandSelected,
+    onRemove: (index) => {
+      setBands((list) => list.filter((_, k) => k !== index));
+      const sel = bandSelected();
+      setBandSelected(sel === null || bands().length === 0 ? null : sel > index ? sel - 1 : sel === index ? null : sel);
+    },
+    onWidth: async (index, width_mm) => {
+      const view = await runBand(() => previewBand({ ...bands()[index].view.band, width_mm }));
+      if (view) replaceBand(index, view);
+    },
+    onStraighten: async (index) => {
+      const view = await runBand(() => straightenBand(bands()[index].view.band));
+      if (view) replaceBand(index, view);
+    },
+    onMode: setBandMode,
+    onMechanism: (index, mech) => setBands((list) => list.map((b, k) => (k === index ? { ...b, mech, bend: undefined } : b))),
+    onMeasure: async (index) => {
+      const item = bands()[index];
+      if (!item) return;
+      const { clearance, minWall } = jointFit();
+      const bend = await runBand(() => busy(t("Midiendo cuánto dobla..."), () => measureBend(item, clearance, minWall)));
+      if (bend) setBands((list) => list.map((b, k) => (k === index && b === item ? { ...b, bend } : b)));
+    },
+    onApply: handleApplyJoints,
+    onPropose: skeletonData()?.bones.length ? () => void proposeFromSkeleton() : undefined,
+    onAssemblySheet: articApplied() ? () => void saveAssemblySheet() : undefined,
+    test: {
+      poses: articPoses().map((p) => ({ id: p.id, name: p.name })),
+      onPose: applyArticPose,
+      available: articApplied(),
+      on: !!articTest(),
+      joints: articTest()?.rig.joints.map((j) => j.kind) ?? [],
+      joint: articJoint(),
+      hits: articHits(),
+      onStart: () => void startArticTest(),
+      onStop: () => setArticTest(null),
+      onJoint: setArticJoint,
+      onReset: () => {
+        setArticTurns((list) => list.map(() => new THREE.Quaternion()));
+        setArticColliding(new Set<number>());
+        setArticHits(null);
+      },
+    },
+  });
+  const handleBandMoved = async (index: number, center: BandV3, normal: BandV3) => {
+    const old = bands()[index]?.view;
+    if (!old) return;
+    // El punto que elige la parte se mueve con la franja
+    const d: BandV3 = [center[0] - old.band.center[0], center[1] - old.band.center[1], center[2] - old.band.center[2]];
+    const pick: BandV3 = [old.band.pick[0] + d[0], old.band.pick[1] + d[1], old.band.pick[2] + d[2]];
+    const view = await runBand(() => previewBand({ ...old.band, center, normal, pick }));
+    if (view) replaceBand(index, view);
+  };
+  /** Las franjas se ven solo con la pestaña Articular abierta (y no mientras se prueba el movimiento) */
+  const bandsVisible = () => printEditorVisible() && printEditorTab() === "articulate" && !articTest();
+
+  // ── Probar el movimiento ──
+  const articMatrices = createMemo(() => {
+    const test = articTest();
+    return test ? poseMatrices(test.rig, articTurns()) : [];
+  });
+  const startArticTest = async () => {
+    const loaded = await runBand(async () => {
+      const rig = await invoke<RigView>("articulated_rig");
+      const pieces = decodeRigMesh(await invoke<ArrayBuffer>("articulated_rig_mesh"));
+      return { rig, pieces };
+    });
+    if (!loaded) return;
+    setPiecesViewOn(false);
+    setArticTurns(loaded.rig.joints.map(() => new THREE.Quaternion()));
+    setArticColliding(new Set<number>());
+    setArticHits(null);
+    setArticJoint(loaded.rig.joints.length ? 0 : null);
+    setArticTest(loaded);
+  };
+  let poseCheck = 0;
+  const checkArticPose = async () => {
+    const test = articTest();
+    if (!test) return;
+    const mine = ++poseCheck;
+    const pairs = await runBand(() => invoke<[number, number][]>("articulated_check_pose", { transforms: articMatrices().map((m) => Array.from(m.elements)) }));
+    if (!pairs || mine !== poseCheck) return;
+    setArticColliding(new Set(pairs.flat()));
+    const name = (i: number) => tBackend(test.rig.labels[i] ?? "");
+    setArticHits(pairs.length ? pairs.map(([a, b]) => t("{a} con {b}", { a: name(a), b: name(b) })).join(" · ") : null);
+  };
+  const handleArticRotate = (joint: number, q: [number, number, number, number], done: boolean) => {
+    const test = articTest();
+    if (!test) return;
+    const turn = turnFromGizmo(test.rig, joint, articMatrices(), q);
+    setArticTurns((list) => list.map((old, k) => (k === joint ? turn : old)));
+    if (done) void checkArticPose();
+  };
+  /** Hoja de armado: los pasos para encajar las piezas numeradas, en un HTML para imprimir o mirar */
+  const saveAssemblySheet = async () => {
+    const rig = await runBand(() => invoke<RigView>("articulated_rig"));
+    if (!rig) return;
+    const path = await save({ title: t("Guardar la hoja de armado"), defaultPath: "armado.html", filters: [{ name: "HTML", extensions: ["html"] }] });
+    if (!path) return;
+    const esc = (x: string) => x.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+    const name = (i: number) => esc(tBackend(rig.labels[i] ?? String(i + 1)));
+    const steps = rig.joints.map((j) => {
+      const [child, parent] = [name(j.child), name(j.parent)];
+      switch (j.kind) {
+        case "hinge": {
+          const pin = (j.pins ?? []).map(name).join(", ");
+          return pin
+            ? t("Pon la lengüeta de «{child}» entre las dos mejillas de «{parent}» y pasa «{pin}» por los agujeros (sirve también un trozo de filamento de 1,75 mm).", { child, parent, pin })
+            : t("Pon la lengüeta de «{child}» entre las dos mejillas de «{parent}» y pasa un pasador por los agujeros.", { child, parent });
+        }
+        case "swivel":
+          return t("Empuja el eje de «{child}» en el agujero de «{parent}» hasta que la cabeza pase y quede girando.", { child, parent });
+        default:
+          return t("Empuja la bola de «{child}» en la copa de «{parent}» hasta que entre con un clic.", { child, parent });
+      }
+    });
+    const html = `<!doctype html><html lang="${esc(locale())}"><head><meta charset="utf-8"><title>${esc(t("Hoja de armado"))}</title>
+<style>body{font:16px/1.5 system-ui,sans-serif;max-width:720px;margin:2rem auto;padding:0 1rem;color:#222}h1{font-size:1.5rem}li{margin:.6rem 0}.pieces{columns:2;font-size:.95rem;color:#444}</style></head><body>
+<h1>${esc(t("Hoja de armado"))}</h1>
+<p>${esc(t("Cada pieza lleva un número. Arma en este orden; si una unión entra muy dura, lija un poco la bola o el eje."))}</p>
+<h2>${esc(t("Piezas"))}</h2><ul class="pieces">${rig.labels.map((_, i) => `<li>${name(i)}</li>`).join("")}</ul>
+<h2>${esc(t("Pasos"))}</h2><ol>${steps.map((s) => `<li>${s}</li>`).join("")}</ol></body></html>`;
+    await runBand(() => invoke("write_text_file", { path, contents: html }));
+    setStatusMessage(t("Hoja de armado guardada"));
+  };
+  /** Esqueleto como lo entienden las poses */
+  const skeletonBones = (): SkeletonBone[] | undefined => skeletonData()?.bones.map((b) => ({ name: b.name, position: b.position, parent: b.parent }));
+  const articPoses = createMemo(() => {
+    const bones = skeletonBones();
+    const body = bones && articLinks().some((l) => l) ? analyzeBody(bones) : null;
+    return body ? availablePoses(body) : [];
+  });
+  const applyArticPose = (id: string) => {
+    const test = articTest();
+    const bones = skeletonBones();
+    const body = bones ? analyzeBody(bones) : null;
+    if (!test || !bones || !body) return;
+    const { rotations } = generatePose(body, id as Parameters<typeof generatePose>[1]);
+    setArticTurns(poseTurns(test.rig.joints, articLinks(), bones, rotations, test.rig.labels.length));
+    void checkArticPose();
+  };
+  /** Franjas propuestas en cada articulación del esqueleto (las que se pueden cortar y tienen grosor) */
+  const proposeFromSkeleton = async () => {
+    const bones = skeletonBones();
+    if (!bones) return;
+    const candidates = proposeJoints(bones);
+    if (candidates.length === 0) {
+      setStatusMessage(t("No encontré patas, brazos ni cola en el esqueleto."));
+      return;
+    }
+    const views = await runBand(() =>
+      busy(t("Buscando dónde van las articulaciones..."), () =>
+        invoke<(BandView | null)[]>("articulated_propose", { candidates: candidates.map((c) => ({ from: c.from, to: c.to, starts: c.starts })) }),
+      ),
+    );
+    if (!views) return;
+    const existing = bands();
+    const near = (a: BandV3, b: BandV3, d: number) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) < d;
+    const added: BandItem[] = [];
+    let skipped = 0;
+    views.forEach((view, i) => {
+      const c = candidates[i];
+      // Sin cortar, sin lugar para el mecanismo o encima de una franja que ya está: afuera
+      // Encima de otra = a menos de un cuarto del largo del hueso (en unidades de la escena)
+      const bone = Math.hypot(c.to[0] - c.from[0], c.to[1] - c.from[1], c.to[2] - c.from[2]);
+      if (!view || view.issue || maxMechanismMm(view) < 3 || existing.some((b) => near(b.view.band.center, view.band.center, 0.25 * bone))) {
+        skipped++;
+        return;
+      }
+      const hinge_turn_deg = c.hingeAxis ? Math.round(hingeTurnDeg(view.band.normal, c.hingeAxis)) : 0;
+      added.push({ view, mech: { ...DEFAULT_MECHANISM, kind: c.kind, hinge_turn_deg }, bone: c.bone, childBone: c.childBone });
+    });
+    setBands([...existing, ...added]);
+    if (added.length) setBandSelected(existing.length);
+    setStatusMessage(
+      skipped
+        ? t("Propuse {n} articulaciones; {m} quedaron afuera (muy delgadas o no se pudieron cortar).", { n: added.length, m: skipped })
+        : t("Propuse {n} articulaciones.", { n: added.length }),
+    );
+  };
+  const articulatedView = () => {
+    const test = articTest();
+    if (!test || !printEditorVisible() || printEditorTab() !== "articulate") return undefined;
+    const matrices = articMatrices();
+    const joint = articJoint();
+    const gizmo = joint !== null && test.rig.joints[joint] ? { joint, kind: test.rig.joints[joint].kind, ...gizmoPlacement(test.rig, articTurns(), joint, matrices) } : null;
+    return { pieces: test.pieces, matrices: matrices.map((m) => m.elements), colliding: articColliding(), gizmo };
+  };
+
   const handlePlacementPick = async (pick: PlacementPick) => {
     const data = meshData();
     const mode = placementMode();
@@ -6931,6 +7206,8 @@ export const App: Component = () => {
     } else if (pick.kind === "surface" && (mode === "pivotSpin" || mode === "pivotMove")) {
       const kind = mode === "pivotSpin" ? "spin" : "move";
       setPivotChoice((c) => ({ ...c, [kind]: { mode: "point", point: pick.point } }));
+    } else if (pick.kind === "surface" && mode === "band") {
+      await addBandAt(pick.point, pick.normal);
     } else if (pick.kind === "surface" && mode === "point") {
       await applyPlacement(originMatrix(positions, "point", undefined, new THREE.Vector3(...pick.point)), t("Origen en el punto elegido"));
     }
@@ -8983,7 +9260,14 @@ export const App: Component = () => {
         result: repairResult(),
         canUndo: canUndoRepair(),
       },
-      print3d: { analysis: meshAnalysis(), subdivide: subdivideResult(), canUndoScale: canUndoPrintScale(), prep: printPrep(), skin: skinImage() },
+      print3d: {
+        analysis: meshAnalysis(),
+        subdivide: subdivideResult(),
+        canUndoScale: canUndoPrintScale(),
+        prep: printPrep(),
+        skin: skinImage(),
+        articulated: { bands: bands().map(({ bend: _, ...b }) => b), applied: articApplied(), links: articLinks() },
+      },
       export: { includeRig: exportIncludeRig(), useRetopology: exportUseRetopology(), options: exportOptions() },
       animation: { clips: clips(), activeClipId: activeClipId(), frame: frame(), autoKey: autoKey(), interpolation: keyInterpolation() },
       rig: rigSettings(),
@@ -9105,6 +9389,11 @@ export const App: Component = () => {
     setCanUndoPrintScale(ui.print3d?.canUndoScale === true);
     setPrintPrep(ui.print3d?.prep ? { ...defaultPrep, ...ui.print3d.prep } : defaultPrep);
     setSkinImage(ui.print3d?.skin ? { ...defaultSkinImage, ...ui.print3d.skin } : defaultSkinImage);
+    setArticTest(null);
+    setBands((ui.print3d?.articulated?.bands ?? []).map((b: BandItem) => ({ ...b, mech: { ...DEFAULT_MECHANISM, ...b.mech } })));
+    setBandSelected(null);
+    setArticApplied(ui.print3d?.articulated?.applied === true);
+    setArticLinks(ui.print3d?.articulated?.links ?? []);
     if (ui.export) {
       setExportIncludeRig(ui.export.includeRig !== false);
       setExportUseRetopology(ui.export.useRetopology === true);
@@ -10228,6 +10517,12 @@ export const App: Component = () => {
               floorCandidates={floorCandidates()}
               printMarkers={printReadiness()?.thin_points}
               cutPlanes={cutPlaneQuads()}
+              bands={bandsVisible() ? bands().map((b) => bandOverlay(b.view)) : undefined}
+              bandSelected={bandSelected()}
+              bandMode={bandMode()}
+              onBandMoved={handleBandMoved}
+              articulated={articulatedView()}
+              onArticulatedRotate={handleArticRotate}
               boneEditMode={boneEditMode()}
               activeTool={activeTool()}
               objectTools={toolCtx() === "object"}

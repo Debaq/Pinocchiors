@@ -4,6 +4,7 @@ import * as Icons from "../icons";
 import { fmtNumber, t, tx } from "../../lib/i18n";
 import { CalibrationWizard, type CalibrationApply } from "../layout/CalibrationWizard";
 import { SkinPanel, type SkinPanelProps } from "./SkinPanel";
+import { ArticulatePanel, type ArticulatePanelProps } from "./ArticulatePanel";
 import { MachinePanel } from "./MachinePanel";
 import { defaultSlicer } from "./SlicerSection";
 import { PrinterPicture } from "./PrinterSection";
@@ -80,7 +81,7 @@ export interface PieceInfo {
 }
 
 /** Pestañas del panel izquierdo de Fabricar: preparar el modelo e imprimir (laminar, ver, enviar) */
-export type FabTab = "printer" | "review" | "size" | "pieces" | "joints" | "infill" | "plates" | "skin" | "slice" | "preview" | "send";
+export type FabTab = "printer" | "review" | "size" | "pieces" | "joints" | "articulate" | "infill" | "plates" | "skin" | "slice" | "preview" | "send";
 
 /** Las de imprimir (el laminador) */
 export const PRINT_TABS: { id: FabTab; label: string; icon: Component<{ size?: number }> }[] = [
@@ -96,6 +97,7 @@ export const FAB_TABS: { id: FabTab; label: string; icon: Component<{ size?: num
   { id: "size", label: "Tamaño", icon: Icons.ArrowsOut },
   { id: "pieces", label: "Piezas", icon: Icons.Scissors },
   { id: "joints", label: "Uniones", icon: Icons.Paperclip },
+  { id: "articulate", label: "Articular", icon: Icons.Bone },
   { id: "infill", label: "Relleno", icon: Icons.Cube },
   { id: "plates", label: "Placas", icon: Icons.GridFour },
   { id: "skin", label: "Pieles", icon: Icons.PaintBrush },
@@ -130,6 +132,8 @@ export interface Print3DPanelProps {
   /** Lo elegido (impresora, material, uniones...): si falta, el panel lo guarda él */
   /** Pieles y texturas imprimibles (zona e imagen) */
   skin?: SkinPanelProps;
+  /** Articulaciones: franjas donde van (PLAN_ARTICULADOS) */
+  articulate?: ArticulatePanelProps;
   /** Ver las piezas separadas y de colores en el visor */
   piecesView?: { on: boolean; explode: number; busy?: boolean; onToggle: () => void; onExplode: (v: number) => void };
   prep?: PrepSettings;
@@ -327,6 +331,11 @@ export const Print3DPanel: Component<Print3DPanelProps> = (props) => {
       <Match when={props.tab === "skin"}>
         <Show when={props.skin} fallback={<p class="text-[11px] text-text-dim">{t("Carga un modelo para ponerle una piel.")}</p>}>
           {(skin) => <SkinPanel {...skin()} busy={props.isProcessing} />}
+        </Show>
+      </Match>
+      <Match when={props.tab === "articulate"}>
+        <Show when={props.articulate} fallback={<p class="text-[11px] text-text-dim">{t("Carga un modelo para ponerle articulaciones.")}</p>}>
+          {(articulate) => <ArticulatePanel {...articulate()} />}
         </Show>
       </Match>
       <Match when={props.tab === "printer"}>

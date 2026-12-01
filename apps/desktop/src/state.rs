@@ -155,6 +155,8 @@ pub struct AppState {
     pub print3d_pieces: Mutex<Option<Vec<pinocchio_print3d::LabeledPiece>>>,
     /// Las mismas piezas sin uniones (de aquí se rehacen al cambiar sus parámetros)
     pub print3d_pieces_plain: Mutex<Option<Vec<pinocchio_print3d::LabeledPiece>>>,
+    /// Articulados: qué pieza cuelga de cuál (vale mientras las piezas sean las que armó)
+    pub articulated_rig: Mutex<Option<crate::articulated::ArticulatedRig>>,
     /// Pieles imprimibles: las caras elegidas y las imágenes importadas
     pub print_skin_zone: Mutex<crate::print_skin::SkinZone>,
     pub print_skin_images: Mutex<Vec<crate::print_skin::SkinImage>>,
@@ -227,6 +229,7 @@ impl AppState {
             scene_before_unwrap: Mutex::new(None),
             print3d_pieces: Mutex::new(None),
             print3d_pieces_plain: Mutex::new(None),
+            articulated_rig: Mutex::new(None),
             print_skin_zone: Mutex::new(Default::default()),
             print_skin_images: Mutex::new(Vec::new()),
             mesh_before_print_scale: Mutex::new(None),
@@ -377,6 +380,7 @@ impl AppState {
         *self.scene_before_unwrap.lock().unwrap() = None;
         *self.print3d_pieces.lock().unwrap() = None;
         *self.print3d_pieces_plain.lock().unwrap() = None;
+        *self.articulated_rig.lock().unwrap() = None;
         *self.print_skin_zone.lock().unwrap() = Default::default();
         *self.mesh_before_print_scale.lock().unwrap() = None;
         *self.scene_before_print_scale.lock().unwrap() = None;

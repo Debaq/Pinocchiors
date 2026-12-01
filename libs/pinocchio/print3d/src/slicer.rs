@@ -142,7 +142,7 @@ pub enum PointClassification {
 }
 
 /// Builder para construir una malla desde triángulos
-struct MeshBuilder {
+pub(crate) struct MeshBuilder {
     positions: Vec<Vector3>,
     indices: Vec<[usize; 3]>,
     vertex_map: HashMap<VertexKey, usize>,
@@ -167,7 +167,7 @@ impl VertexKey {
 }
 
 impl MeshBuilder {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             positions: Vec::new(),
             indices: Vec::new(),
@@ -176,7 +176,7 @@ impl MeshBuilder {
     }
 
     /// Añade un vértice y retorna su índice (deduplica)
-    fn add_vertex(&mut self, pos: Vector3) -> usize {
+    pub(crate) fn add_vertex(&mut self, pos: Vector3) -> usize {
         let key = VertexKey::from_vec3(pos, 1e6); // Precisión de 1 micra
 
         if let Some(&idx) = self.vertex_map.get(&key) {
@@ -190,7 +190,7 @@ impl MeshBuilder {
     }
 
     /// Añade un triángulo
-    fn add_triangle(&mut self, v0: Vector3, v1: Vector3, v2: Vector3) {
+    pub(crate) fn add_triangle(&mut self, v0: Vector3, v1: Vector3, v2: Vector3) {
         let i0 = self.add_vertex(v0);
         let i1 = self.add_vertex(v1);
         let i2 = self.add_vertex(v2);
@@ -202,12 +202,12 @@ impl MeshBuilder {
     }
 
     /// Construye la malla final
-    fn build(self) -> Mesh {
+    pub(crate) fn build(self) -> Mesh {
         Mesh::from_triangles(&self.positions, &self.indices)
     }
 
     /// Verifica si tiene geometría
-    fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.indices.is_empty()
     }
 }

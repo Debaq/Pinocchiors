@@ -12,6 +12,7 @@ pinocchio-mesh = { workspace = true }
 pinocchio-math = { workspace = true }
 pinocchio-spatial = { workspace = true }
 quadriflow-core = { workspace = true, features = ["simplify"] }
+manifold-rust = { workspace = true }
 nalgebra = { workspace = true, features = ["serde-serialize"] }
 thiserror = { workspace = true }
 serde = { workspace = true }

@@ -1,4 +1,4 @@
-import { Component, JSX, onMount, onCleanup, Show, createEffect, createSignal } from "solid-js";
+import { Component, JSX, onMount, onCleanup, Show, createEffect, createSignal, on } from "solid-js";
 import { clsx } from "clsx";
 import {
   Viewer3D,
@@ -16,6 +16,7 @@ import {
   PlacementMode,
   PlacementPick,
   ViewerCallbacks,
+  BandOverlay,
 } from "../../lib/Viewer3D";
 import type { FloorCandidate } from "../../lib/placement";
 import { ContextMenu, type MenuEntry } from "../ui/ContextMenu";
@@ -91,6 +92,19 @@ export interface ViewportProps {
   printMarkers?: [number, number, number][];
   /** Planos de corte de Fabricar (esquinas en coordenadas de la malla) */
   cutPlanes?: { corners: [number, number, number][] }[];
+  /** Franjas de las articulaciones (Fabricar → Articular), la elegida y qué hace su manija */
+  bands?: BandOverlay[];
+  bandSelected?: number | null;
+  bandMode?: "translate" | "rotate";
+  onBandMoved?: (index: number, center: [number, number, number], normal: [number, number, number]) => void;
+  /** Articulados: piezas sueltas en lugar del modelo, su pose y la manija de la articulación elegida */
+  articulated?: {
+    pieces: { positions: Float32Array; indices: Uint32Array }[];
+    matrices: ArrayLike<number>[];
+    colliding: ReadonlySet<number>;
+    gizmo: { joint: number; position: [number, number, number]; quaternion: [number, number, number, number]; kind: string } | null;
+  };
+  onArticulatedRotate?: (joint: number, quaternion: [number, number, number, number], done: boolean) => void;
 
   // Bone editing
   boneEditMode?: boolean;
@@ -125,6 +139,7 @@ const PLACEMENT_HINTS: Record<PlacementMode, string> = {
   point: "Clic en el punto que será el origen",
   pivotSpin: "Clic en el punto sobre el que gira y se escala el modelo",
   pivotMove: "Clic en el punto de referencia para mover el modelo",
+  band: "Clic en la parte donde va la articulación (pata, brazo, cola…)",
 };
 
 export const Viewport: Component<ViewportProps> = (props) => {
@@ -163,6 +178,8 @@ export const Viewport: Component<ViewportProps> = (props) => {
       viewer.setCallbacks({
         onFpsUpdate: props.onFpsUpdate,
         onPlacementPick: (pick) => props.onPlacementPick?.(pick),
+        onBandMoved: (index, center, normal) => props.onBandMoved?.(index, center, normal),
+        onArticulatedRotate: (joint, q, done) => props.onArticulatedRotate?.(joint, q, done),
         onNodePicked: (node) => props.onNodePicked?.(node),
         onNodesPicked: (nodes, mode) => props.onNodesPicked?.(nodes, mode),
         onFacesPicked: (faces, mode) => props.onFacesPicked?.(faces, mode),
@@ -265,6 +282,20 @@ export const Viewport: Component<ViewportProps> = (props) => {
   // Planos de corte que se están eligiendo
   createEffect(() => {
     viewer?.setCutPlanes(props.cutPlanes ?? null);
+  });
+
+  // Articulados: las piezas (solo cuando cambian), su pose y la manija
+  createEffect(on(() => props.articulated?.pieces, (pieces) => viewer?.setArticulatedPreview(pieces ?? null)));
+  createEffect(() => {
+    const a = props.articulated;
+    if (!a) return;
+    viewer?.setArticulatedPose(a.matrices, a.colliding);
+    viewer?.setArticulatedGizmo(a.gizmo);
+  });
+
+  // Franjas de las articulaciones
+  createEffect(() => {
+    viewer?.setBands(props.bands ?? null, props.bandSelected ?? null, props.bandMode ?? "translate");
   });
 
   // Verificación de impresión: paredes finas

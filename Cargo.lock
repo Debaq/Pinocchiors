@@ -5151,6 +5151,7 @@ name = "pinocchio-print3d"
 version = "0.1.0"
 dependencies = [
  "approx 0.5.1",
+ "manifold-rust",
  "nalgebra",
  "pinocchio-math",
  "pinocchio-mesh",

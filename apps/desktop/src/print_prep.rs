@@ -46,6 +46,12 @@ fn point_to_scene(p: [f64; 3], k: f64) -> [f64; 3] {
     [s[0] / k, s[1] / k, s[2] / k]
 }
 
+thread_local! {
+    /// Hacia dónde conviene apoyar las piezas articuladas (por etiqueta): `plate_sources` lo anota y
+    /// `plan_plates`, que siempre viene después en el mismo hilo, lo usa al orientar
+    static PRINT_UPS: std::cell::RefCell<std::collections::HashMap<String, [f64; 3]>> = Default::default();
+}
+
 /// Mallas a preparar, en milímetros con Z arriba: las piezas si se dividió, o el modelo
 pub(crate) fn sources(state: &AppState) -> Result<Vec<(String, Mesh)>, String> {
     let k = mm_per_unit(state);
@@ -60,6 +66,9 @@ pub(crate) fn sources(state: &AppState) -> Result<Vec<(String, Mesh)>, String> {
 /// Lo que va a la placa: el activo (o sus piezas) o, con `input.objects`, todos esos objetos,
 /// cada uno con sus piezas si lo dividieron
 pub(crate) fn plate_sources(state: &AppState, input: &PlateInput) -> Result<Vec<(String, Mesh)>, String> {
+    // Solo valen para el objeto activo con sus etiquetas tal cual
+    let ups = if input.objects.is_empty() { crate::articulated::print_ups(state) } else { Default::default() };
+    PRINT_UPS.with(|u| *u.borrow_mut() = ups);
     if input.objects.is_empty() {
         return sources(state);
     }
@@ -524,10 +533,19 @@ pub(crate) fn plan_plates(list: Vec<(String, Mesh)>, input: &PlateInput) -> Resu
     let mut prepared: Vec<(String, Mesh)> = Vec::new();
     let mut stats: Vec<PieceStat> = Vec::new();
     let mut notes: Vec<String> = Vec::new();
+    let ups = PRINT_UPS.with(|u| u.borrow().clone());
     for (label, mut mesh) in list {
         // Primero se apoya: el drenaje va en la cara de abajo de esa posición. Se prefieren las
-        // orientaciones en que la pieza cabe en la impresora
-        let chosen = if input.orient {
+        // orientaciones en que la pieza cabe en la impresora. Las piezas articuladas con copas de
+        // rótula van con la boca hacia arriba (sin soportes dentro de la copa)
+        let up = ups.get(&label).copied().filter(|_| input.orient);
+        if let Some(u) = up {
+            p3d::orient_with_down(&mut mesh, [-u[0], -u[1], -u[2]]).map_err(|e| format!("Pieza {label}: {e}"))?;
+            p3d::settle_on_bed(&mut mesh);
+        }
+        let chosen = if up.is_some() {
+            None
+        } else if input.orient {
             Some(p3d::orient_for_print_in(&mut mesh, &config, Some(input.printer.build_volume)).map_err(|e| format!("Pieza {label}: {e}"))?)
         } else {
             p3d::settle_on_bed(&mut mesh);

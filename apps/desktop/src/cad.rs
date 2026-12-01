@@ -5361,6 +5361,12 @@ pub mod bridge {
             "get_fab_tolerances" => ok(crate::print_prep::get_fab_tolerances(arg(args, "printer")?, arg(args, "material")?)),
             "check_print_readiness" => ok(crate::print_prep::check_print_readiness_impl(state, &arg(args, "printer")?, &arg(args, "material")?)?),
             "suggest_print_orientation" => ok(crate::print_prep::suggest_print_orientation_impl(state, &arg(args, "printer")?, &arg(args, "material")?)?),
+            "articulated_band_at" => {
+                let width: Option<f64> = args.get("widthMm").and_then(Value::as_f64);
+                ok(crate::articulated::articulated_band_at_impl(state, arg(args, "point")?, arg(args, "normal")?, width)?)
+            }
+            "articulated_apply" => ok(crate::articulated::articulated_apply_impl(state, &arg::<Vec<crate::articulated::JointInput>>(args, "joints")?, arg(args, "clearance")?, arg(args, "minWall")?)?),
+            "articulated_rig" => ok(crate::articulated::articulated_rig_impl(state)?),
             "add_print_joints" => {
                 let fit: Option<crate::print_prep::FitInput> = arg(args, "fit")?;
                 ok(crate::print_prep::add_print_joints_impl(state, &arg(args, "config")?, fit.as_ref())?)

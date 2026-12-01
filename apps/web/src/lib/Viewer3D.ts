@@ -218,7 +218,17 @@ export interface PaintStroke {
 }
 
 /** Qué se elige al orientar: el piso, el frente o un punto (origen) */
-export type PlacementMode = "floor" | "front" | "point" | "pivotSpin" | "pivotMove";
+export type PlacementMode = "floor" | "front" | "point" | "pivotSpin" | "pivotMove" | "band";
+
+/** Franja de una articulación en el visor (Fabricar → Articular), en coordenadas de la malla */
+export interface BandOverlay {
+  /** Contornos de los dos cortes (el primero de cada corte es el de afuera) */
+  rings: [number, number, number][][];
+  center: [number, number, number];
+  normal: [number, number, number];
+  /** La franja no sirve tal como está: se dibuja en rojo */
+  issue: boolean;
+}
 
 /** Lo elegido con un clic al orientar */
 export type PlacementPick =
@@ -237,6 +247,13 @@ export interface ViewerCallbacks {
   onLightsChanged?: (lights: LightSettings) => void;
   onFpsUpdate?: (fps: number) => void;
   onPlacementPick?: (pick: PlacementPick) => void;
+  /**
+   * Articulados: se giró una articulación con su manija; la orientación de la manija en el mundo
+   * (x, y, z, w). `done` al soltar
+   */
+  onArticulatedRotate?: (joint: number, quaternion: [number, number, number, number], done: boolean) => void;
+  /** Se soltó la manija de una franja: su centro y dirección nuevos (coordenadas de la malla) */
+  onBandMoved?: (index: number, center: [number, number, number], normal: [number, number, number]) => void;
   onBoneSelected?: (index: number) => void;
   onBoneMoved?: (index: number, position: [number, number, number]) => void;
   /** Fin de un movimiento con G: posición inicial y final (para deshacer) */
@@ -627,6 +644,13 @@ export class Viewer3D {
   private printMarkers: THREE.Object3D | null = null;
   /** Recuadros de los planos de corte de Fabricar; siguen a la malla */
   private cutPlanes: THREE.Group | null = null;
+  /** Franjas de las articulaciones y la manija de la elegida */
+  private bandGroup: THREE.Group | null = null;
+  private bandGizmo: { object: THREE.Group; controls: TransformControls; index: number } | null = null;
+  /** Articulados: las piezas sueltas que se mueven (el modelo se oculta mientras están) y la manija */
+  private articGroup: THREE.Group | null = null;
+  private articMeshes: THREE.Mesh[] = [];
+  private articGizmo: { object: THREE.Group; controls: TransformControls; joint: number } | null = null;
   /** Vista previa del gcode laminado (oculta el modelo mientras se ve) */
   private gcodeView: GcodeView | null = null;
   private gcodeData: GcodePreview | null = null;
@@ -1190,6 +1214,8 @@ export class Viewer3D {
     }
     // Sobre el gizmo de las herramientas, lo maneja el gizmo
     if (this.transformControls?.dragging || this.transformControls?.axis) return;
+    if (this.bandGizmo?.controls.dragging || this.bandGizmo?.controls.axis) return;
+    if (this.articGizmo?.controls.dragging || this.articGizmo?.controls.axis) return;
     // Triángulos sueltos: clic elige uno y arrastrar dibuja un recuadro
     if (this.facePicking && this.callbacks.onFacesPicked && this.activeTool === "select" && this.pickJoint(e) < 0) {
       this.nodeDrag = { start: this.canvasPoint(e), current: this.canvasPoint(e), moved: false };
@@ -2278,7 +2304,7 @@ export class Viewer3D {
     this.updateGlow(material);
 
     this.currentMesh = new THREE.Mesh(geometry, material);
-    this.currentMesh.visible = this.settings.showMesh && !this.settings.showWeights;
+    this.currentMesh.visible = this.settings.showMesh && !this.settings.showWeights && !this.articGroup;
     this.meshGroup.add(this.currentMesh);
 
     // Wireframe - use quad wireframe if quad indices are available
@@ -3314,6 +3340,191 @@ export class Viewer3D {
       );
       this.placementGroup.add(outline);
     }
+  }
+
+  /**
+   * Articulados (Fabricar → Articular → Probar): cada pieza como malla aparte, de su color, en
+   * lugar del modelo. `null` las quita y vuelve a mostrar el modelo
+   */
+  setArticulatedPreview(pieces: { positions: Float32Array; indices: Uint32Array }[] | null): void {
+    this.setArticulatedGizmo(null);
+    if (this.articGroup) {
+      this.meshGroup.remove(this.articGroup);
+      for (const m of this.articMeshes) {
+        m.geometry.dispose();
+        (m.material as THREE.Material).dispose();
+      }
+      this.articGroup = null;
+      this.articMeshes = [];
+    }
+    if (pieces) {
+      const group = new THREE.Group();
+      this.articMeshes = pieces.map((piece, i) => {
+        const geometry = new THREE.BufferGeometry();
+        geometry.setAttribute("position", new THREE.BufferAttribute(piece.positions, 3));
+        geometry.setIndex(new THREE.BufferAttribute(piece.indices, 1));
+        geometry.computeVertexNormals();
+        const color = new THREE.Color().setHSL((i * 0.618034) % 1, 0.55, 0.58);
+        const mesh = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ color, roughness: 0.6, metalness: 0.05 }));
+        mesh.userData.color = color.clone();
+        mesh.matrixAutoUpdate = false;
+        group.add(mesh);
+        return mesh;
+      });
+      this.articGroup = group;
+      this.meshGroup.add(group);
+    }
+    if (this.currentMesh) this.currentMesh.visible = this.settings.showMesh && !this.settings.showWeights && !this.articGroup;
+    this.requestRender();
+  }
+
+  /** Pose de las piezas: una matriz por pieza (por columnas, coordenadas de la malla); las que chocan, en rojo */
+  setArticulatedPose(matrices: ArrayLike<number>[], colliding: ReadonlySet<number>): void {
+    this.articMeshes.forEach((mesh, i) => {
+      const m = matrices[i];
+      if (m) mesh.matrix.fromArray(m as number[]);
+      else mesh.matrix.identity();
+      mesh.matrixWorldNeedsUpdate = true;
+      (mesh.material as THREE.MeshStandardMaterial).color.copy(colliding.has(i) ? new THREE.Color(0xff3b3b) : mesh.userData.color);
+    });
+    this.requestRender();
+  }
+
+  /**
+   * Manija para girar una articulación: en su centro y con sus ejes (X = eje de la bisagra o lado de
+   * referencia, Z = hacia la parte que cuelga). La bisagra solo muestra su eje; el giro, el de Z
+   */
+  setArticulatedGizmo(gizmo: { joint: number; position: [number, number, number]; quaternion: [number, number, number, number]; kind: string } | null): void {
+    if (this.articGizmo && (!gizmo || gizmo.joint !== this.articGizmo.joint)) {
+      const { object, controls } = this.articGizmo;
+      controls.detach();
+      this.scene.remove(controls.getHelper());
+      controls.dispose();
+      this.meshGroup.remove(object);
+      this.articGizmo = null;
+    }
+    if (!gizmo) {
+      this.requestRender();
+      return;
+    }
+    if (!this.articGizmo) {
+      const object = new THREE.Group();
+      this.meshGroup.add(object);
+      const controls = new TransformControls(this.camera, this.canvas);
+      controls.setSize(0.8);
+      controls.setSpace("local");
+      controls.setMode("rotate");
+      controls.attach(object);
+      this.scene.add(controls.getHelper());
+      const emit = (done: boolean) => {
+        const g = this.articGizmo;
+        if (!g) return;
+        const q = g.object.quaternion;
+        this.callbacks.onArticulatedRotate?.(g.joint, [q.x, q.y, q.z, q.w], done);
+      };
+      controls.addEventListener("change", () => this.requestRender());
+      controls.addEventListener("objectChange", () => emit(false));
+      controls.addEventListener("dragging-changed", (event) => {
+        this.controls.enabled = !event.value;
+        if (!event.value) emit(true);
+      });
+      this.articGizmo = { object, controls, joint: gizmo.joint };
+    }
+    const { object, controls } = this.articGizmo;
+    controls.showX = gizmo.kind !== "swivel";
+    controls.showY = gizmo.kind === "ball" || gizmo.kind === "link";
+    controls.showZ = gizmo.kind !== "hinge";
+    if (!controls.dragging) {
+      object.position.set(...gizmo.position);
+      object.quaternion.set(...gizmo.quaternion);
+    }
+    this.requestRender();
+  }
+
+  /**
+   * Franjas de las articulaciones: los anillos de sus dos cortes (naranja la elegida, celeste las
+   * demás, rojo las que no sirven) y, en la elegida, una manija para moverla o girarla. Al soltar la
+   * manija avisa `onBandMoved`; la franja nueva llega después con otra llamada
+   */
+  setBands(bands: BandOverlay[] | null, selected: number | null, mode: "translate" | "rotate" = "translate"): void {
+    if (this.bandGroup) {
+      this.meshGroup.remove(this.bandGroup);
+      this.bandGroup.traverse((o) => {
+        if (o instanceof THREE.Mesh || o instanceof THREE.LineLoop) {
+          o.geometry.dispose();
+          (o.material as THREE.Material).dispose();
+        }
+      });
+      this.bandGroup = null;
+    }
+    const keepGizmo = this.bandGizmo && selected === this.bandGizmo.index && bands?.[selected];
+    if (this.bandGizmo && !keepGizmo) {
+      const { object, controls } = this.bandGizmo;
+      controls.detach();
+      this.scene.remove(controls.getHelper());
+      controls.dispose();
+      this.meshGroup.remove(object);
+      this.bandGizmo = null;
+    }
+    if (bands?.length) {
+      const group = new THREE.Group();
+      bands.forEach((band, i) => {
+        const color = band.issue ? 0xff5555 : i === selected ? 0xffa64d : 0x5fc8ff;
+        for (const ring of band.rings) {
+          if (ring.length < 3) continue;
+          const pts = ring.map((p) => new THREE.Vector3(...p));
+          const line = new THREE.LineLoop(
+            new THREE.BufferGeometry().setFromPoints(pts),
+            new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.95, depthTest: false }),
+          );
+          line.renderOrder = 999;
+          group.add(line);
+          // Relleno suave desde el centro del contorno para que se vea dónde corta
+          const c = pts.reduce((a, p) => a.add(p), new THREE.Vector3()).multiplyScalar(1 / pts.length);
+          const fan: THREE.Vector3[] = [];
+          for (let k = 0; k < pts.length; k++) fan.push(c, pts[k], pts[(k + 1) % pts.length]);
+          const fill = new THREE.Mesh(
+            new THREE.BufferGeometry().setFromPoints(fan),
+            new THREE.MeshBasicMaterial({ color, transparent: true, opacity: i === selected ? 0.22 : 0.12, side: THREE.DoubleSide, depthWrite: false }),
+          );
+          fill.renderOrder = 998;
+          group.add(fill);
+        }
+      });
+      this.bandGroup = group;
+      this.meshGroup.add(group);
+    }
+    const band = selected !== null ? bands?.[selected] : undefined;
+    if (band && selected !== null) {
+      const placeGizmo = (object: THREE.Object3D) => {
+        object.position.set(...band.center);
+        object.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), new THREE.Vector3(...band.normal).normalize());
+      };
+      if (this.bandGizmo) {
+        if (!this.bandGizmo.controls.dragging) placeGizmo(this.bandGizmo.object);
+        this.bandGizmo.controls.setMode(mode);
+      } else {
+        const object = new THREE.Group();
+        placeGizmo(object);
+        this.meshGroup.add(object);
+        const controls = new TransformControls(this.camera, this.canvas);
+        controls.setSize(0.6);
+        controls.setSpace("local");
+        controls.attach(object);
+        controls.setMode(mode);
+        this.scene.add(controls.getHelper());
+        controls.addEventListener("change", () => this.requestRender());
+        controls.addEventListener("dragging-changed", (event) => {
+          this.controls.enabled = !event.value;
+          if (event.value || !this.bandGizmo) return;
+          const o = this.bandGizmo.object;
+          const n = new THREE.Vector3(0, 0, 1).applyQuaternion(o.quaternion).normalize();
+          this.callbacks.onBandMoved?.(this.bandGizmo.index, [o.position.x, o.position.y, o.position.z], [n.x, n.y, n.z]);
+        });
+        this.bandGizmo = { object, controls, index: selected };
+      }
+    }
+    this.requestRender();
   }
 
   /** Dibuja los planos de corte como recuadros translúcidos (esquinas en coordenadas de la malla); `null` los quita */
@@ -4866,7 +5077,7 @@ export class Viewer3D {
     const weights = this.settings.showWeights ? this.displayWeights() : null;
     if (weights) this.updateWeightsVisualization(weights);
     if (this.weightsMesh) this.weightsMesh.visible = weights !== null;
-    if (this.currentMesh) this.currentMesh.visible = this.settings.showMesh && weights === null;
+    if (this.currentMesh) this.currentMesh.visible = this.settings.showMesh && weights === null && !this.articGroup;
 
     this.applyXray();
     this.applyBoneDisplay();

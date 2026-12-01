@@ -21,6 +21,7 @@ pub mod commands;
 pub mod placement;
 pub mod print_all;
 pub mod print_prep;
+pub mod articulated;
 pub mod print_skin;
 pub mod creality;
 pub mod printer_control;
@@ -271,6 +272,15 @@ pub fn run() {
             commands::undo_print_scale,
             commands::subdivide_mesh,
             commands::export_print3d_piece,
+            articulated::articulated_suggest_band,
+            articulated::articulated_preview_band,
+            articulated::articulated_straighten_band,
+            articulated::articulated_apply,
+            articulated::articulated_bend,
+            articulated::articulated_rig,
+            articulated::articulated_rig_mesh,
+            articulated::articulated_check_pose,
+            articulated::articulated_propose,
             print_prep::get_print_presets,
             print_prep::get_fab_tolerances,
             print_prep::export_calibration_model,

@@ -36,6 +36,7 @@
 //! ```
 
 mod analysis;
+mod articulated;
 mod calibration;
 mod capping;
 mod config;
@@ -61,6 +62,7 @@ mod region;
 mod zones;
 
 pub use analysis::*;
+pub use articulated::*;
 pub use calibration::*;
 pub use config::*;
 pub use cuts::*;

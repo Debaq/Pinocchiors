@@ -70,6 +70,8 @@ struct ProjectState {
     print3d_pieces: Option<Vec<PieceDto>>,
     /// Las piezas antes de las uniones (las uniones se ponen sobre estas)
     print3d_pieces_plain: Option<Vec<PieceDto>>,
+    /// Articulados: qué pieza cuelga de cuál
+    articulated_rig: Option<crate::articulated::RigDto>,
     mesh_before_print_scale: Option<MeshDto>,
     scene_before_print_scale: Option<Scene>,
     /// Pieles imprimibles: caras elegidas e imágenes importadas
@@ -659,6 +661,7 @@ fn capture_model(state: &AppState) -> ProjectState {
         scene_before_unwrap: state.scene_before_unwrap.lock().unwrap().clone(),
         print3d_pieces: pieces_dto(&state.print3d_pieces),
         print3d_pieces_plain: pieces_dto(&state.print3d_pieces_plain),
+        articulated_rig: state.articulated_rig.lock().unwrap().as_ref().map(Into::into),
         mesh_before_print_scale: mesh(&state.mesh_before_print_scale),
         scene_before_print_scale: state.scene_before_print_scale.lock().unwrap().clone(),
         print_skin: {
@@ -730,6 +733,7 @@ fn restore_model(state: &AppState, p: ProjectState, replace_library: bool) -> Re
     *state.scene_before_unwrap.lock().unwrap() = p.scene_before_unwrap;
     *state.print3d_pieces.lock().unwrap() = pieces;
     *state.print3d_pieces_plain.lock().unwrap() = pieces_plain;
+    *state.articulated_rig.lock().unwrap() = p.articulated_rig.map(Into::into);
     // Lo que era del modelo anterior y no se guarda
     *state.remesh_preview.lock().unwrap() = None;
     state.scene_edits.lock().unwrap().clear();

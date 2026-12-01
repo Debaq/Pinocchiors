@@ -9,7 +9,7 @@ use super::mesh::{dims, model_line, need_model, output_path, size};
 use super::{arg_bool, arg_str, Ctx, Effect, Fail, Output, Tool};
 use crate::mcp::schema::{array, boolean, integer, number_in, object, one_of, point, Prop};
 
-pub const TOOLS: &[Tool] = &[CHECK, SCALE, ORIENT, CUT, JOINTS, PLATES, PREPARE, SKIN];
+pub const TOOLS: &[Tool] = &[CHECK, SCALE, ORIENT, CUT, JOINTS, ARTICULATE, PLATES, PREPARE, SKIN];
 
 const PRINTER_HELP: &str = "Printer: a preset name (\"Creality Ender 3\", \"Creality K1\", \"Prusa MK4\", \"Prusa MINI\", \
 \"Bambu Lab X1 / P1\", \"Voron 2.4 (350)\"; default Ender 3) or {\"build_volume\": [x, y, z], \"nozzle\": 0.4, \"layer_height\": 0.2}";
@@ -85,6 +85,106 @@ fn shown_dir(v: &Value) -> String {
         }
     }
     format!("({}, {}, {})", num(d[0]), num(d[1]), num(d[2]))
+}
+
+// ─── Articulaciones ─────────────────────────────────────────────────────────
+
+const ARTICULATE: Tool = Tool {
+    name: "print_articulate",
+    title: "Make the model poseable with printed joints",
+    description: "Turns the model into snap-together pieces that move, like an action figure: at each joint a band of \
+the part is removed and a mechanism goes there. `joints`: one per joint, each with `point` (a point inside the limb, \
+on the joint, [x, y, z] mm as shown, Z up) and `direction` (along the limb, e.g. [0, 0, -1] for a leg hanging down). \
+Only the limb around the point is cut, not everything the plane crosses. `kind`: ball (ball and socket, turns every \
+way: shoulders, hips, neck; default), hinge (bends one way around an axis, separate pin or 1.75 mm filament: elbows, \
+knees), swivel (turns around the limb), link (small ball for chains: tails). Optional per joint: `size` mm (ball \
+diameter / hinge tongue / swivel shaft; default the largest that fits), `width` mm of the band (default a third of the \
+limb; wider bends more), `hinge_turn` degrees to turn the hinge axis around the limb (0 = bends front/back), \
+`one_way` (hinge bends one way only), `stop` (hinge stop angle), `taper` (ball: taper the hanging part to bend up to \
+this angle). Clearances come from the printer and material. Replaces the current pieces. Example: {\"joints\": \
+[{\"point\": [10, 5, 30], \"direction\": [0, 0, -1], \"kind\": \"ball\"}, {\"point\": [10, 5, 15], \
+\"direction\": [0, 0, -1], \"kind\": \"hinge\", \"one_way\": true, \"stop\": 120}]}.",
+    input: || {
+        object(&[
+            (
+                "joints",
+                array(
+                    "Joints, parents first (a hip before its knee)",
+                    object(&[
+                        ("point", point("Point inside the limb at the joint [x, y, z] mm", 3), true),
+                        ("direction", point("Direction along the limb [x, y, z]", 3), true),
+                        ("kind", one_of("Mechanism (default ball)", &["ball", "hinge", "swivel", "link"]), false),
+                        ("size", number_in("Main size in mm (0 = largest that fits)", 0.0, 500.0), false),
+                        ("width", number_in("Band width in mm", 0.2, 500.0), false),
+                        ("hinge_turn", number_in("Hinge: turn the axis around the limb, degrees", -360.0, 360.0), false),
+                        ("one_way", boolean("Hinge: bend one way only"), false),
+                        ("stop", number_in("Hinge: stop angle in degrees (0 = free)", 0.0, 150.0), false),
+                        ("taper", number_in("Ball: taper the hanging part to bend up to this angle (0 = no)", 0.0, 90.0), false),
+                    ]),
+                ),
+                true,
+            ),
+            printer_prop(),
+            material_prop(),
+        ])
+    },
+    effect: Effect::Model,
+    run: articulate,
+};
+
+fn articulate(ctx: &Ctx, args: &Value) -> Result<Output, Fail> {
+    need_model(ctx)?;
+    let k = ctx.call("cad_mm_per_unit", json!({}))?.as_f64().unwrap_or(1.0);
+    // Como se muestra (Z arriba, mm) → escena (Y arriba, unidades)
+    let scene = |v: &Value, scale: f64| -> Option<[f64; 3]> {
+        let c = |i: usize| v.get(i).and_then(Value::as_f64);
+        Some([c(0)? / scale, c(2)? / scale, -c(1)? / scale])
+    };
+    let list = args["joints"].as_array().cloned().unwrap_or_default();
+    if list.is_empty() {
+        return Err(Fail::new("no joints given").hint("pass `joints`: [{\"point\": [x, y, z], \"direction\": [x, y, z]}]"));
+    }
+    let mut joints = Vec::new();
+    for (i, j) in list.iter().enumerate() {
+        let (Some(at), Some(dir)) = (scene(&j["point"], k), scene(&j["direction"], 1.0)) else {
+            return Err(Fail::new(format!("joint {}: needs `point` and `direction` as [x, y, z]", i + 1)));
+        };
+        let mut req = json!({ "point": at, "normal": dir });
+        if let Some(w) = j["width"].as_f64() {
+            req["widthMm"] = json!(w);
+        }
+        let band = ctx.call("articulated_band_at", req).map_err(|e| e.hint(format!("joint {}: put `point` inside the limb", i + 1)))?;
+        if let Some(issue) = band["issue"]["kind"].as_str() {
+            let why = match issue {
+                "RingsTouch" => "the band touches another part there",
+                "NotSeparated" => "cutting there does not free the part (it is still attached elsewhere)",
+                "BandLeaks" => "the band runs into the body",
+                "OpenRing" => "the mesh has a hole there",
+                _ => "the plane does not cross the limb there",
+            };
+            return Err(Fail::new(format!("joint {}: {why}", i + 1)).hint("move `point` a bit along the limb, tilt `direction`, or make `width` smaller"));
+        }
+        joints.push(json!({
+            "band": band["band"],
+            "kind": arg_str(j, "kind").unwrap_or("ball"),
+            "size_mm": j["size"].as_f64().unwrap_or(0.0),
+            "hinge_turn_deg": j["hinge_turn"].as_f64().unwrap_or(0.0),
+            "bevel_deg": j["taper"].as_f64().unwrap_or(0.0),
+            "hinge_one_way": arg_bool(j, "one_way").unwrap_or(false),
+            "hinge_max_deg": j["stop"].as_f64().unwrap_or(0.0),
+        }));
+    }
+    let fab = ctx.call("get_fab_tolerances", json!({ "printer": printer(ctx, args)?, "material": material(ctx, args)? }))?;
+    let clearance = fab["normal"].as_f64().unwrap_or(0.3);
+    let min_wall = fab["min_wall"].as_f64().unwrap_or(1.6).max(1.2);
+    let r = ctx.call("articulated_apply", json!({ "joints": joints, "clearance": clearance, "minWall": min_wall }))?;
+    let pieces = r["pieces"].as_array().cloned().unwrap_or_default();
+    let mut lines = vec![format!("{} joint(s), {} piece(s) (clearance {} mm):", joints.len(), pieces.len(), num(clearance))];
+    for piece in &pieces {
+        lines.push(format!("  {}: {}", piece["label"].as_str().unwrap_or(""), dims(&piece["dimensions"])));
+    }
+    lines.push("Pieces are numbered for assembly. Next: `view` with `show: \"pieces\"` to look, `print_plates` to export (ball cups print mouth up).".into());
+    Ok(Output::new(lines.join("\n"), r))
 }
 
 // ─── Verificar ──────────────────────────────────────────────────────────────

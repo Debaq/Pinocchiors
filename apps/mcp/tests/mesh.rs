@@ -416,3 +416,84 @@ fn base64_decode(s: &str) -> Vec<u8> {
     }
     out
 }
+
+/// Unión de cajas en ASCII STL, armada con cubitos de `cell` mm (superficie cerrada)
+fn boxes_stl(dir: &Path, name: &str, boxes: &[([i32; 3], [i32; 3])], cell: f64) -> String {
+    let inside = |p: [i32; 3]| boxes.iter().any(|(lo, hi)| (0..3).all(|k| p[k] >= lo[k] && p[k] < hi[k]));
+    let mut text = String::from("solid b\n");
+    let (lo, hi) = boxes.iter().fold(([i32::MAX; 3], [i32::MIN; 3]), |(l, h), (a, b)| ([l[0].min(a[0]), l[1].min(a[1]), l[2].min(a[2])], [h[0].max(b[0]), h[1].max(b[1]), h[2].max(b[2])]));
+    for x in lo[0]..hi[0] {
+        for y in lo[1]..hi[1] {
+            for z in lo[2]..hi[2] {
+                let c = [x, y, z];
+                if !inside(c) {
+                    continue;
+                }
+                for axis in 0..3 {
+                    for dir in [-1, 1] {
+                        let mut n = c;
+                        n[axis] += dir;
+                        if inside(n) {
+                            continue;
+                        }
+                        let (a1, a2) = ((axis + 1) % 3, (axis + 2) % 3);
+                        let corner = |s1: i32, s2: i32| {
+                            let mut p = c;
+                            p[axis] += if dir > 0 { 1 } else { 0 };
+                            p[a1] += s1;
+                            p[a2] += s2;
+                            p.map(|v| v as f64 * cell)
+                        };
+                        let q = [corner(0, 0), corner(1, 0), corner(1, 1), corner(0, 1)];
+                        let tris = if dir > 0 { [[0, 1, 2], [0, 2, 3]] } else { [[0, 2, 1], [0, 3, 2]] };
+                        for t in tris {
+                            text.push_str("facet normal 0 0 0\nouter loop\n");
+                            for i in t {
+                                text.push_str(&format!("vertex {} {} {}\n", q[i][0], q[i][1], q[i][2]));
+                            }
+                            text.push_str("endloop\nendfacet\n");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    text.push_str("endsolid b\n");
+    let path = dir.join(name);
+    std::fs::write(&path, text).unwrap();
+    path.to_string_lossy().into_owned()
+}
+
+#[test]
+fn articulate_a_leg_and_export_plates() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = server();
+    // Cuerpo de 48 × 36 × 12 mm sobre una pata de 12 × 12 × 18 (cubitos de 2 mm)
+    let path = boxes_stl(dir.path(), "animal.stl", &[([0, 0, 9], [24, 18, 15]), ([0, 0, 0], [6, 6, 9])], 2.0);
+    ok(&s, "mesh_import", json!({ "path": path }));
+
+    // Punto en medio de la pata, a lo largo de ella hacia abajo
+    let (text, _, err) = call(&s, "print_articulate", json!({ "joints": [{ "point": [6, 6, 9], "direction": [0, 0, -1], "kind": "ball" }] }));
+    assert!(!err, "{text}");
+    assert!(text.contains("1 Cuerpo") && text.contains("2 Parte"), "{text}");
+
+    // Una bisagra con tope en otro lugar de la misma pata (más abajo) da tres piezas y un pasador
+    let (text, data) = ok(
+        &s,
+        "print_articulate",
+        json!({ "joints": [
+            { "point": [6, 6, 12], "direction": [0, 0, -1], "kind": "ball" },
+            { "point": [6, 6, 5], "direction": [0, 0, -1], "kind": "hinge", "one_way": true, "stop": 90, "width": 4 }
+        ] }),
+    );
+    assert_eq!(data["piece_count"].as_u64(), Some(4), "{text}");
+    assert!(text.contains("Pasador"), "{text}");
+
+    // Un punto fuera de toda pata dice cómo corregirlo
+    let (text, _, err) = call(&s, "print_articulate", json!({ "joints": [{ "point": [200, 200, 200], "direction": [0, 0, -1] }] }));
+    assert!(err && text.contains("point"), "{text}");
+
+    let plate = dir.path().join("plate.stl");
+    let (text, data) = ok(&s, "print_plates", json!({ "path": plate, "spacing": 2 }));
+    assert!(data["files"].as_array().is_some_and(|f| !f.is_empty()), "{text}");
+}
