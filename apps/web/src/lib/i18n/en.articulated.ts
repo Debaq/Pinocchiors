@@ -116,4 +116,11 @@ export const en_articulated: Record<string, string> = {
   "{n} Cuerpo": "{n} Body",
   "{n} Parte": "{n} Part",
   "{n} Pasador": "{n} Pin",
+  // Ya armada (A7)
+  "Imprimir ya armada (en una sola pieza)": "Print already assembled (as one piece)",
+  "Sale de la impresora armada y moviéndose, sin encajar nada: de pie, con holgura de al menos 0,4 mm, el pasador impreso dentro y los techos en punta. Lamínala sin soportes. Prueba antes el movimiento con piezas sueltas: ya armada no se mueve en pantalla.":
+    "It comes off the printer assembled and moving, nothing to snap together: standing, with at least 0.4 mm clearance, the pin printed inside and pointed roofs. Slice it without supports. Test the movement with separate pieces first: once assembled it does not move on screen.",
+  "Figura lista para imprimir ya armada: lamínala sin soportes": "Figure ready to print assembled: slice it without supports",
+  "1 Figura armada": "1 Assembled figure",
+  "la bola queda colgando de su cuello: al imprimir ya armada puede necesitar un soporte debajo": "the ball hangs from its neck: printed assembled it may need a support underneath",
 };

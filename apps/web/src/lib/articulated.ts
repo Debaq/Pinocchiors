@@ -100,12 +100,16 @@ export const MECHANISMS: { id: MechanismKind; label: string; hint: string }[] = 
 export interface ArticulatedPieces {
   piece_count: number;
   pieces: { index: number; label: string; vertex_count: number; face_count: number; dimensions: V3 }[];
+  /** Avisos (por ejemplo, una rótula que ya armada puede necesitar soporte) */
+  notes: string[];
+  /** Quedó en una sola pieza para imprimir ya armada */
+  in_place: boolean;
 }
 
 const jointInput = (it: BandItem) => ({ band: it.view.band, ...it.mech });
 
-export const applyJoints = (items: BandItem[], clearance: number, minWall: number) =>
-  invoke<ArticulatedPieces>("articulated_apply", { joints: items.map(jointInput), clearance, minWall });
+export const applyJoints = (items: BandItem[], clearance: number, minWall: number, inPlace: boolean) =>
+  invoke<ArticulatedPieces>("articulated_apply", { joints: items.map(jointInput), clearance, minWall, inPlace });
 
 export const measureBend = (item: BandItem, clearance: number, minWall: number) =>
   invoke<BendLimit[]>("articulated_bend", { joint: jointInput(item), clearance, minWall });

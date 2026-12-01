@@ -204,11 +204,25 @@ Hecho el 2026-11-30 (falta probarlo en la app abierta y en la impresora):
   ancho, giro de bisagra, un solo lado, tope, afinar) + guía; despacho `articulated_band_at`,
   `articulated_apply`, `articulated_rig`. Prueba `apps/mcp/tests/mesh.rs::articulate_a_leg_and_export_plates`.
 
-### A7 — En una sola pieza (después) ❌
+### A7 — En una sola pieza ✅
 
-Imprimir ya armado y móvil, sin montar nada: el mecanismo se genera montado, con holgura
-alrededor y sin soportes adentro. Más difícil (depende mucho de la impresora); se hace cuando
-A0–A6 estén probados en la impresora.
+Hecho el 2026-12-01, antes de probar A0–A6 en la impresora (pedido del usuario; falta probar todo
+en la app y en la impresora):
+- `MechanismParams.in_place` + `print_up`: rótula con techo de la copa en punta (cono a 45° tangente,
+  recortado para no pasar la pared) y aviso si la bola queda colgando de su cuello (parte que cuelga
+  arriba); bisagra con el pasador impreso dentro (unido a las mejillas, radio
+  `min(0,45 ρ, ρ − holgura − 0,8)`) y agujero de la lengüeta en gota hacia arriba
+  (`Manifold::hull`), sin pasador suelto; giro sin la ranura de la cabeza. `JointBuild.notes`,
+  `ArticulatedBuild.notes`. 3 pruebas (`*_ya_armad*`); los cortes dibujados se ven bien.
+- Escritorio: `articulated_apply(..., in_place)`: holgura mínima 0,4 mm, arriba = Z del modelo (de pie),
+  todas las partes en una sola pieza «1 Figura armada» (varias cáscaras) con `ups` = Z para que la
+  placa no la acueste; sin árbol (no se mueve en pantalla ni hay hoja de armado). Devuelve `ApplyResult`
+  (piezas + avisos + `in_place`).
+- Interfaz: casilla «Imprimir ya armada (en una sola pieza)» junto a Aplicar; se guarda en el
+  proyecto. Conector: `in_place` en `print_articulate` (prueba en `apps/mcp/tests/mesh.rs`).
+- Ojo al imprimir: la cara de abajo del cuerpo y de la copa queda sobre la parte de abajo con el
+  hueco de la franja (puente sobre aire); laminar sin soportes. Falta probar qué holgura y qué ancho
+  de franja funcionan de verdad.
 
 ## Dónde va el código
 

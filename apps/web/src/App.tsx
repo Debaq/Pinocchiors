@@ -1288,6 +1288,8 @@ export const App: Component = () => {
   const [bandBusy, setBandBusy] = createSignal(false);
   // Probar el movimiento de las piezas armadas (A4)
   const [articApplied, setArticApplied] = createSignal(false);
+  /** Imprimir ya armada, en una sola pieza (A7) */
+  const [articInPlace, setArticInPlace] = createSignal(false);
   const [articTest, setArticTest] = createSignal<{ rig: RigView; pieces: { positions: Float32Array; indices: Uint32Array }[] } | null>(null);
   const [articTurns, setArticTurns] = createSignal<THREE.Quaternion[]>([]);
   const [articJoint, setArticJoint] = createSignal<number | null>(null);
@@ -6973,7 +6975,7 @@ export const App: Component = () => {
       return;
     const { clearance, minWall } = jointFit();
     await undoable(async (done) => {
-      const result = await runBand(() => busy(t("Armando las articulaciones..."), () => applyJoints(bands(), clearance, minWall)));
+      const result = await runBand(() => busy(t("Armando las articulaciones..."), () => applyJoints(bands(), clearance, minWall, articInPlace())));
       if (!result) return;
       done(t("Aplicar articulaciones"));
       setSubdivideResult(result);
@@ -6981,10 +6983,13 @@ export const App: Component = () => {
       setPlateResult(undefined);
       setPlatePreview(undefined);
       setPiecesViewOn(true);
-      setArticApplied(true);
+      // Ya armada es una sola pieza: no hay piezas sueltas que mover ni hoja de armado
+      setArticApplied(!result.in_place);
       setArticTest(null);
       setArticLinks(bands().map((b) => (b.bone !== undefined && b.childBone !== undefined ? { bone: b.bone, childBone: b.childBone } : null)));
-      setStatusMessage(t("Articulaciones listas: {n} piezas", { n: result.piece_count }));
+      const notes = result.notes.map((n) => tBackend(n)).join(" · ");
+      const summary = result.in_place ? t("Figura lista para imprimir ya armada: lamínala sin soportes") : t("Articulaciones listas: {n} piezas", { n: result.piece_count });
+      setStatusMessage(notes ? `${summary} · ${notes}` : summary);
     });
   };
   const articulateProps = (): ArticulatePanelProps => ({
@@ -7019,6 +7024,8 @@ export const App: Component = () => {
       if (bend) setBands((list) => list.map((b, k) => (k === index && b === item ? { ...b, bend } : b)));
     },
     onApply: handleApplyJoints,
+    inPlace: articInPlace(),
+    onInPlace: setArticInPlace,
     onPropose: skeletonData()?.bones.length ? () => void proposeFromSkeleton() : undefined,
     onAssemblySheet: articApplied() ? () => void saveAssemblySheet() : undefined,
     test: {
@@ -9266,7 +9273,7 @@ export const App: Component = () => {
         canUndoScale: canUndoPrintScale(),
         prep: printPrep(),
         skin: skinImage(),
-        articulated: { bands: bands().map(({ bend: _, ...b }) => b), applied: articApplied(), links: articLinks() },
+        articulated: { bands: bands().map(({ bend: _, ...b }) => b), applied: articApplied(), links: articLinks(), inPlace: articInPlace() },
       },
       export: { includeRig: exportIncludeRig(), useRetopology: exportUseRetopology(), options: exportOptions() },
       animation: { clips: clips(), activeClipId: activeClipId(), frame: frame(), autoKey: autoKey(), interpolation: keyInterpolation() },
@@ -9394,6 +9401,7 @@ export const App: Component = () => {
     setBandSelected(null);
     setArticApplied(ui.print3d?.articulated?.applied === true);
     setArticLinks(ui.print3d?.articulated?.links ?? []);
+    setArticInPlace(ui.print3d?.articulated?.inPlace === true);
     if (ui.export) {
       setExportIncludeRig(ui.export.includeRig !== false);
       setExportUseRetopology(ui.export.useRetopology === true);

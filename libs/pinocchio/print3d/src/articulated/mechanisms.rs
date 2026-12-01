@@ -63,11 +63,18 @@ pub struct MechanismParams {
     /// Bisagra: tope al doblar (grados; 0 = sin tope)
     #[serde(default)]
     pub hinge_max_deg: Real,
+    /// Imprimir ya armado: las partes salen juntas, sin encajar (pasador impreso dentro, sin
+    /// ranuras para ceder) y con techos en punta para no necesitar soportes adentro
+    #[serde(default)]
+    pub in_place: bool,
+    /// Imprimiendo ya armado: hacia dónde queda arriba en la impresora (para los techos en punta)
+    #[serde(default)]
+    pub print_up: Option<[Real; 3]>,
 }
 
 impl MechanismParams {
     pub fn new(kind: MechanismKind) -> Self {
-        Self { kind, size: 0.0, clearance: 0.3, min_wall: 1.6, hinge_axis: None, bevel_deg: 0.0, hinge_one_way: false, hinge_max_deg: 0.0 }
+        Self { kind, size: 0.0, clearance: 0.3, min_wall: 1.6, hinge_axis: None, bevel_deg: 0.0, hinge_one_way: false, hinge_max_deg: 0.0, in_place: false, print_up: None }
     }
 }
 
@@ -116,6 +123,8 @@ pub struct JointBuild {
     pub side: [Real; 3],
     /// Hasta dónde mirar choques alrededor del centro de giro (mm)
     pub reach: Real,
+    /// Avisos (por ejemplo, una rótula que al imprimir ya armada puede necesitar soporte)
+    pub notes: Vec<String>,
 }
 
 const SEGMENTS: i32 = 48;
@@ -129,7 +138,9 @@ pub fn build_joint(mesh: &Mesh, band: &Band, params: &MechanismParams) -> Result
     let origin = Vector3::new(preview.inner_center[0], preview.inner_center[1], preview.inner_center[2]);
     let (x, y) = frame_axes(z, params);
     let frame = Frame { origin, x, y, z };
-    let ctx = Ctx { w: band.width, r_in: preview.inner_radius, c: params.clearance.max(0.0), wall: params.min_wall.max(0.4) };
+    // Arriba de la impresora en los ejes locales (para los techos en punta al imprimir ya armado)
+    let up = params.print_up.filter(|_| params.in_place).and_then(|u| Vector3::new(u[0], u[1], u[2]).try_normalize()).map(|u| [u.dot(&x), u.dot(&y), u.dot(&z)]);
+    let ctx = Ctx { w: band.width, r_in: preview.inner_radius, c: params.clearance.max(0.0), wall: params.min_wall.max(0.4), in_place: params.in_place, up };
 
     let parent = to_manifold(&cut.parent)?;
     let child = to_manifold(&cut.child)?;
@@ -139,6 +150,7 @@ pub fn build_joint(mesh: &Mesh, band: &Band, params: &MechanismParams) -> Result
         MechanismKind::Hinge => hinge(&ctx, params.size)?,
         MechanismKind::Swivel => swivel(&ctx, params.size)?,
     };
+    let notes = parts.notes.clone();
     let place = |m: &Manifold| m.transform(&frame.matrix());
     let reach = 4.0 * ctx.r_in + ctx.w + 2.0;
     // Biseles y topes, antes del mecanismo para no comerse la copa ni el cuello
@@ -176,6 +188,7 @@ pub fn build_joint(mesh: &Mesh, band: &Band, params: &MechanismParams) -> Result
         axis: [frame.z.x(), frame.z.y(), frame.z.z()],
         side: [frame.x.x(), frame.x.y(), frame.x.z()],
         reach,
+        notes,
     })
 }
 
@@ -284,12 +297,14 @@ pub struct ArticulatedBuild {
     pub extras: Vec<Mesh>,
     /// Una por articulación, en el orden pedido (las madres antes que las hijas)
     pub joints: Vec<JointLink>,
+    /// Avisos de cada articulación («Articulación N: …»)
+    pub notes: Vec<String>,
 }
 
 /// Varias articulaciones sobre un modelo: cada franja se busca en la pieza donde cae (después de
 /// cada corte el modelo ya son varias). Si una falla, cuál y por qué
 pub fn build_joints(mesh: &Mesh, joints: &[(Band, MechanismParams)]) -> Result<ArticulatedBuild, (usize, MechanismError)> {
-    let mut out = ArticulatedBuild { parts: vec![mesh.clone()], extras: Vec::new(), joints: Vec::new() };
+    let mut out = ArticulatedBuild { parts: vec![mesh.clone()], extras: Vec::new(), joints: Vec::new(), notes: Vec::new() };
     for (i, (band, params)) in joints.iter().enumerate() {
         // La pieza donde la franja se puede cortar; si ninguna, el error de la primera
         let mut first_err = None;
@@ -297,6 +312,7 @@ pub fn build_joints(mesh: &Mesh, joints: &[(Band, MechanismParams)]) -> Result<A
         for j in 0..out.parts.len() {
             match build_joint(&out.parts[j], band, params) {
                 Ok(built) => {
+                    out.notes.extend(built.notes.iter().map(|n| format!("Articulación {}: {n}", i + 1)));
                     out.parts[j] = built.parent;
                     out.parts.push(built.child);
                     let first_extra = out.extras.len();
@@ -423,6 +439,10 @@ struct Ctx {
     c: Real,
     /// Pared mínima
     wall: Real,
+    /// Imprimir ya armado
+    in_place: bool,
+    /// Arriba de la impresora en ejes locales (solo imprimiendo ya armado)
+    up: Option<[Real; 3]>,
 }
 
 #[derive(Default)]
@@ -443,6 +463,8 @@ struct Parts {
     /// entre las mejillas (lengüeta + holgura)
     hinge_clear_r: Real,
     hinge_slot: Real,
+    /// Avisos para el usuario
+    notes: Vec<String>,
 }
 
 /// Cuánto se mete cada sólido dentro de la pieza para quedar bien pegado
@@ -530,7 +552,7 @@ fn wedge(around: &Manifold, a: Real, b: Real) -> Manifold {
 
 /// Rótula (y eslabón, con `auto` más chico)
 fn ball(ctx: &Ctx, size: Real, auto: Real) -> Result<Parts, MechanismError> {
-    let Ctx { w, r_in, c, wall } = *ctx;
+    let Ctx { w, r_in, c, wall, .. } = *ctx;
     // Bola + holgura + pared de la copa dentro del grosor de la parte
     let r_max = r_in - wall - c;
     let r = if size > 0.0 { size / 2.0 } else { auto * r_max };
@@ -553,7 +575,18 @@ fn ball(ctx: &Ctx, size: Real, auto: Real) -> Result<Parts, MechanismError> {
         cup = cup.union(&cyl_z(ro, ro, -w / 2.0 - e, sc));
     }
     let cup = cup.trim_by_plane(Vec3::new(0.0, 0.0, -1.0), -(sc + h));
-    let cavity = sphere_at(rc, sc);
+    let mut cavity = sphere_at(rc, sc);
+    let mut notes = Vec::new();
+    if let Some(u) = ctx.up {
+        if u[2] > 0.5 {
+            // La parte que cuelga queda arriba: la bola cuelga de su cuello sobre el hueco de la copa
+            notes.push("la bola queda colgando de su cuello: al imprimir ya armada puede necesitar un soporte debajo".to_string());
+        } else {
+            // Techo de la copa en punta (45°), sin pasar la pared de la copa
+            let roof = teardrop_roof(rc, sc, u).intersection(&sphere_at((ro - 0.6).max(rc), sc));
+            cavity = cavity.union(&roof);
+        }
+    }
     // Cuello más angosto que la boca, para que gire
     let rn = (0.45 * r).min(mouth - c - 0.2).max(0.4);
     let knob = sphere_at(r, sc).union(&cyl_z(rn, rn, sc, w / 2.0 + e));
@@ -566,13 +599,14 @@ fn ball(ctx: &Ctx, size: Real, auto: Real) -> Result<Parts, MechanismError> {
         pivot_z: sc,
         mouth_deg: mouth.atan2(h).to_degrees(),
         neck_deg: (rn / edge).min(1.0).asin().to_degrees(),
+        notes,
         ..Default::default()
     })
 }
 
 /// Bisagra con pasador aparte
 fn hinge(ctx: &Ctx, size: Real) -> Result<Parts, MechanismError> {
-    let Ctx { w, r_in, c, wall } = *ctx;
+    let Ctx { w, r_in, c, wall, .. } = *ctx;
     // Medio grosor de la lengüeta = radio de la punta redonda; tiene que girar dentro del hueco
     let rho_max = (w / 2.0 - c).min(0.45 * r_in);
     let rho = if size > 0.0 { size / 2.0 } else { rho_max };
@@ -607,6 +641,24 @@ fn hinge(ctx: &Ctx, size: Real) -> Result<Parts, MechanismError> {
     }
     let fork = fork.expect("dos mejillas");
     let span = 2.0 * (half_t + c + cheek);
+    if ctx.in_place {
+        // Ya armada: el pasador sale impreso de mejilla a mejilla y la lengüeta gira a su alrededor;
+        // su agujero lleva techo en punta para no colgar sobre el pasador
+        let pin = (0.45 * rho).min(rho - c - 0.8).max(0.5);
+        let mut hole = cyl_x(pin + c, tongue + 0.2, 0.0, 0.0);
+        if let Some(u) = ctx.up {
+            hole = hole.union(&teardrop_hole_x(pin + c, tongue + 0.2, u).intersection(&cyl_x((rho - 0.5).max(pin + c), tongue + 0.2, 0.0, 0.0)));
+        }
+        return Ok(Parts {
+            parent_add: vec![fork.union(&cyl_x(pin, span, 0.0, 0.0))],
+            child_add: vec![lug],
+            child_sub: vec![hole],
+            size: 2.0 * rho,
+            hinge_clear_r: rho + c,
+            hinge_slot: half_t + c,
+            ..Default::default()
+        });
+    }
     Ok(Parts {
         parent_add: vec![fork],
         parent_sub: vec![cyl_x(pin + 0.5 * c, span + 2.0, 0.0, 0.0)],
@@ -622,7 +674,7 @@ fn hinge(ctx: &Ctx, size: Real) -> Result<Parts, MechanismError> {
 
 /// Giro: eje con cabeza partida que entra a presión
 fn swivel(ctx: &Ctx, size: Real) -> Result<Parts, MechanismError> {
-    let Ctx { w, r_in, c, wall } = *ctx;
+    let Ctx { w, r_in, c, wall, .. } = *ctx;
     let lip_of = |rp: Real| (0.15 * rp).clamp(0.3, 0.6);
     let rp_max = r_in - wall - c - lip_of(r_in);
     let rp = if size > 0.0 { size / 2.0 } else { 0.6 * rp_max };
@@ -640,7 +692,48 @@ fn swivel(ctx: &Ctx, size: Real) -> Result<Parts, MechanismError> {
     let slot_w = (0.35 * rp).max(0.6);
     let slot = boxed([-slot_w / 2.0, -(rp + lip + 1.0), tip - 1.0], [slot_w / 2.0, rp + lip + 1.0, tip + head + 1.2 * rp]);
     let hole = cyl_z(rp + c, rp + c, tip - c, -w / 2.0 + 1.0).union(&cyl_z(rp + lip + c, rp + lip + c, tip - c, tip + head + c));
-    Ok(Parts { parent_sub: vec![hole], child_add: vec![peg], child_sub: vec![slot], size: 2.0 * rp, ..Default::default() })
+    // Ya armado no hace falta que la cabeza ceda: sin ranura
+    let child_sub = if ctx.in_place { Vec::new() } else { vec![slot] };
+    Ok(Parts { parent_sub: vec![hole], child_add: vec![peg], child_sub, size: 2.0 * rp, ..Default::default() })
+}
+
+/// Techo en punta sobre una esfera hueca de radio `r` centrada en (0, 0, `z`): un cono a 45°
+/// hacia `up` (ejes locales), tangente a la esfera, para imprimirla sin soportes adentro
+fn teardrop_roof(r: Real, z: Real, up: [Real; 3]) -> Manifold {
+    let u = Vector3::new(up[0], up[1], up[2]).normalize();
+    let (a, b) = plane_basis(u);
+    let c = Vector3::new(0.0, 0.0, z);
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    let mut pts: Vec<Vec3> = (0..32)
+        .map(|k| {
+            let t = k as Real / 32.0 * std::f64::consts::TAU;
+            let p = c + u * (r * h) + (a * t.cos() + b * t.sin()) * (r * h);
+            Vec3::new(p.x(), p.y(), p.z())
+        })
+        .collect();
+    let apex = c + u * (r * std::f64::consts::SQRT_2);
+    pts.push(Vec3::new(apex.x(), apex.y(), apex.z()));
+    Manifold::hull(&pts)
+}
+
+/// Agujero a lo largo de X' (radio `r`, largo `len`) con techo en punta hacia `up`: la punta va en
+/// la parte de `up` perpendicular a X'. Si el agujero queda casi vertical, no hace falta
+fn teardrop_hole_x(r: Real, len: Real, up: [Real; 3]) -> Manifold {
+    let d = (up[1], up[2]);
+    let n = (d.0 * d.0 + d.1 * d.1).sqrt();
+    if n < 0.7 {
+        return cyl_x(r, len, 0.0, 0.0);
+    }
+    let (dy, dz) = (d.0 / n, d.1 / n);
+    let mut pts = Vec::new();
+    for x in [-len / 2.0, len / 2.0] {
+        for k in 0..32 {
+            let t = k as Real / 32.0 * std::f64::consts::TAU;
+            pts.push(Vec3::new(x, r * t.cos(), r * t.sin()));
+        }
+        pts.push(Vec3::new(x, dy * r * std::f64::consts::SQRT_2, dz * r * std::f64::consts::SQRT_2));
+    }
+    Manifold::hull(&pts)
 }
 
 // ── Ejes locales y conversiones ──

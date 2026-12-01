@@ -211,6 +211,8 @@ impl JointInput {
             bevel_deg: self.bevel_deg.max(0.0),
             hinge_one_way: self.hinge_one_way,
             hinge_max_deg: self.hinge_max_deg.max(0.0),
+            in_place: false,
+            print_up: None,
         };
         (band, params)
     }
@@ -232,17 +234,57 @@ pub async fn articulated_bend(app: AppHandle, joint: JointInput, clearance: f64,
 /// Arma las articulaciones sobre el modelo y deja el resultado como piezas de Fabricar (cuerpo,
 /// cada parte que cuelga y los pasadores), igual que «Dividir en piezas»
 #[tauri::command]
-pub async fn articulated_apply(app: AppHandle, joints: Vec<JointInput>, clearance: f64, min_wall: f64) -> Result<crate::commands::SubdivideResultInfo, String> {
-    in_background(app, move |state| articulated_apply_impl(state, &joints, clearance, min_wall)).await
+pub async fn articulated_apply(app: AppHandle, joints: Vec<JointInput>, clearance: f64, min_wall: f64, in_place: Option<bool>) -> Result<ApplyResult, String> {
+    in_background(app, move |state| articulated_apply_impl(state, &joints, clearance, min_wall, in_place.unwrap_or(false))).await
 }
 
-pub(crate) fn articulated_apply_impl(state: &AppState, joints: &[JointInput], clearance: f64, min_wall: f64) -> Result<crate::commands::SubdivideResultInfo, String> {
+/// Resultado de aplicar: las piezas (como al dividir) y los avisos
+#[derive(Debug, Clone, Serialize)]
+pub struct ApplyResult {
+    #[serde(flatten)]
+    pub pieces: crate::commands::SubdivideResultInfo,
+    pub notes: Vec<String>,
+    /// Quedó en una sola pieza para imprimir ya armada
+    pub in_place: bool,
+}
+
+/// Holgura mínima para imprimir ya armado (mm): con menos, las partes se pegan al imprimir
+const IN_PLACE_CLEARANCE: f64 = 0.4;
+
+pub(crate) fn articulated_apply_impl(state: &AppState, joints: &[JointInput], clearance: f64, min_wall: f64, in_place: bool) -> Result<ApplyResult, String> {
     if joints.is_empty() {
         return Err("No hay articulaciones para aplicar".into());
     }
     let (mesh, k) = model_mm(state)?;
-    let list: Vec<(Band, p3d::MechanismParams)> = joints.iter().map(|j| j.to_print(k, clearance, min_wall)).collect();
+    let clearance = if in_place { clearance.max(IN_PLACE_CLEARANCE) } else { clearance };
+    let list: Vec<(Band, p3d::MechanismParams)> = joints
+        .iter()
+        .map(|j| {
+            let (band, mut params) = j.to_print(k, clearance, min_wall);
+            // Ya armado se imprime de pie: arriba es el Z del modelo
+            params.in_place = in_place;
+            params.print_up = in_place.then_some([0.0, 0.0, 1.0]);
+            (band, params)
+        })
+        .collect();
     let built = p3d::build_joints(&mesh, &list).map_err(|(i, e)| format!("Articulación {}: {e}", i + 1))?;
+    let notes = built.notes.clone();
+    if in_place {
+        // Todas las partes en una sola pieza (varias cáscaras): salen juntas, en su lugar
+        let all: Vec<&pinocchio_mesh::Mesh> = built.parts.iter().chain(&built.extras).collect();
+        let merged = merge_meshes(&all);
+        let bbox = p3d::compute_bounding_box(&merged);
+        let info = crate::commands::PieceInfo { index: 0, label: "1 Figura armada".into(), vertex_count: merged.num_vertices(), face_count: merged.num_faces(), dimensions: bbox.dimensions() };
+        let scene = crate::print_prep::from_print_space(&merged, k);
+        let c = p3d::compute_bounding_box(&scene).center();
+        let piece = p3d::LabeledPiece { mesh: scene, id: 0, label: info.label.clone(), original_position: [c.x(), c.y(), c.z()], neighbors: Vec::new() };
+        // Se imprime de pie (sin que la orientación automática la acueste)
+        let sizes = vec![piece.mesh.num_vertices()];
+        *state.articulated_rig.lock().unwrap() = Some(ArticulatedRig { joints: Vec::new(), owner: vec![None], sizes, ups: vec![Some([0.0, 0.0, 1.0])], checker: None });
+        *state.print3d_pieces_plain.lock().unwrap() = Some(vec![piece.clone()]);
+        *state.print3d_pieces.lock().unwrap() = Some(vec![piece]);
+        return Ok(ApplyResult { pieces: crate::commands::SubdivideResultInfo { piece_count: 1, pieces: vec![info] }, notes, in_place: true });
+    }
     let (parts, extras) = (built.parts, built.extras);
     let n_parts = parts.len();
 
@@ -305,7 +347,23 @@ pub(crate) fn articulated_apply_impl(state: &AppState, joints: &[JointInput], cl
     *state.articulated_rig.lock().unwrap() = Some(ArticulatedRig { joints, owner, sizes, ups, checker: None });
     *state.print3d_pieces_plain.lock().unwrap() = Some(pieces.clone());
     *state.print3d_pieces.lock().unwrap() = Some(pieces);
-    Ok(crate::commands::SubdivideResultInfo { piece_count, pieces: infos })
+    Ok(ApplyResult { pieces: crate::commands::SubdivideResultInfo { piece_count, pieces: infos }, notes, in_place: false })
+}
+
+/// Varias mallas en una (cada una queda como su propia cáscara)
+fn merge_meshes(list: &[&pinocchio_mesh::Mesh]) -> pinocchio_mesh::Mesh {
+    let mut pos = Vec::new();
+    let mut idx = Vec::new();
+    for m in list {
+        let base = pos.len();
+        pos.extend(m.vertices.iter().map(|v| v.position));
+        for &e0 in &m.faces {
+            let e1 = m.edges[e0].next;
+            let e2 = m.edges[e1].next;
+            idx.push([base + m.edges[e0].vertex, base + m.edges[e1].vertex, base + m.edges[e2].vertex]);
+        }
+    }
+    pinocchio_mesh::Mesh::from_triangles(&pos, &idx)
 }
 
 // ═══════════════════════════════════════════════════════════════════════════

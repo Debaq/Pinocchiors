@@ -210,6 +210,16 @@ fn exportar_para_ver() {
         ("Swivel", MechanismKind::Swivel, 2.0, &|_| {}),
         ("HingeStops", MechanismKind::Hinge, 4.0, &stops),
         ("BallBevel", MechanismKind::Ball, 2.0, &|p| p.bevel_deg = 60.0),
+        ("BallPIP", MechanismKind::Ball, 4.0, &|p| {
+            p.in_place = true;
+            p.clearance = 0.4;
+            p.print_up = Some([0.0, 0.0, 1.0]);
+        }),
+        ("HingePIP", MechanismKind::Hinge, 4.0, &|p| {
+            p.in_place = true;
+            p.clearance = 0.4;
+            p.print_up = Some([0.0, 0.0, 1.0]);
+        }),
     ];
     for (name, kind, w, edit) in cases {
         let mut p = params(kind);
@@ -281,4 +291,50 @@ fn bisagra_hacia_un_lado_con_tope() {
 #[test]
 fn giro_no_dobla() {
     assert!(limits(MechanismKind::Swivel, 2.0, |_| {}).is_empty());
+}
+
+// ── Ya armado (A7) ──
+
+fn in_place(kind: MechanismKind, up: [f64; 3]) -> MechanismParams {
+    let mut p = params(kind);
+    p.in_place = true;
+    p.clearance = 0.4;
+    p.print_up = Some(up);
+    p
+}
+
+#[test]
+fn rotula_ya_armada() {
+    let mesh = quadruped();
+    // De pie: la pata abajo, la bola sobre su cuello y la copa con techo en punta
+    let standing = build_joint(&mesh, &leg_band(4.0), &in_place(MechanismKind::Ball, [0.0, 0.0, 1.0])).expect("de pie");
+    assert_fits(&standing.parent, &standing.child);
+    assert!(standing.notes.is_empty(), "{:?}", standing.notes);
+    // El techo en punta agranda el hueco: el cuerpo pesa menos que con la copa redonda
+    let mut round = params(MechanismKind::Ball);
+    round.clearance = 0.4;
+    let plain = build_joint(&mesh, &leg_band(4.0), &round).unwrap();
+    assert!(compute_volume(&standing.parent) < compute_volume(&plain.parent) - 1.0);
+    // Al revés la bola cuelga de su cuello: avisa
+    let upside = build_joint(&mesh, &leg_band(4.0), &in_place(MechanismKind::Ball, [0.0, 0.0, -1.0])).expect("al revés");
+    assert!(!upside.notes.is_empty());
+}
+
+#[test]
+fn bisagra_ya_armada() {
+    let mesh = quadruped();
+    let built = build_joint(&mesh, &leg_band(4.0), &in_place(MechanismKind::Hinge, [0.0, 0.0, 1.0])).expect("bisagra");
+    // El pasador va impreso en el cuerpo: sin piezas sueltas, y la lengüeta no lo toca
+    assert!(built.extras.is_empty());
+    assert_fits(&built.parent, &built.child);
+    // Dobla como la de pasador aparte
+    let range = bend_range(&built).unwrap();
+    assert!(range.iter().all(|l| l.max_deg > 20.0), "{range:?}");
+}
+
+#[test]
+fn giro_ya_armado() {
+    let mesh = quadruped();
+    let built = build_joint(&mesh, &leg_band(2.0), &in_place(MechanismKind::Swivel, [0.0, 0.0, 1.0])).expect("giro");
+    assert_fits(&built.parent, &built.child);
 }

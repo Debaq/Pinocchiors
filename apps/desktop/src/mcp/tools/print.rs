@@ -101,7 +101,9 @@ knees), swivel (turns around the limb), link (small ball for chains: tails). Opt
 diameter / hinge tongue / swivel shaft; default the largest that fits), `width` mm of the band (default a third of the \
 limb; wider bends more), `hinge_turn` degrees to turn the hinge axis around the limb (0 = bends front/back), \
 `one_way` (hinge bends one way only), `stop` (hinge stop angle), `taper` (ball: taper the hanging part to bend up to \
-this angle). Clearances come from the printer and material. Replaces the current pieces. Example: {\"joints\": \
+this angle). `in_place`: print it already assembled as one piece (standing, Z up; printed-in pin, pointed roofs \
+so no supports go inside, at least 0.4 mm clearance) instead of snap-together pieces. Clearances come from the \
+printer and material. Replaces the current pieces. Example: {\"joints\": \
 [{\"point\": [10, 5, 30], \"direction\": [0, 0, -1], \"kind\": \"ball\"}, {\"point\": [10, 5, 15], \
 \"direction\": [0, 0, -1], \"kind\": \"hinge\", \"one_way\": true, \"stop\": 120}]}.",
     input: || {
@@ -124,6 +126,7 @@ this angle). Clearances come from the printer and material. Replaces the current
                 ),
                 true,
             ),
+            ("in_place", boolean("Print already assembled, as one piece (default false)"), false),
             printer_prop(),
             material_prop(),
         ])
@@ -177,11 +180,18 @@ fn articulate(ctx: &Ctx, args: &Value) -> Result<Output, Fail> {
     let fab = ctx.call("get_fab_tolerances", json!({ "printer": printer(ctx, args)?, "material": material(ctx, args)? }))?;
     let clearance = fab["normal"].as_f64().unwrap_or(0.3);
     let min_wall = fab["min_wall"].as_f64().unwrap_or(1.6).max(1.2);
-    let r = ctx.call("articulated_apply", json!({ "joints": joints, "clearance": clearance, "minWall": min_wall }))?;
+    let in_place = arg_bool(args, "in_place").unwrap_or(false);
+    let r = ctx.call("articulated_apply", json!({ "joints": joints, "clearance": clearance, "minWall": min_wall, "inPlace": in_place }))?;
     let pieces = r["pieces"].as_array().cloned().unwrap_or_default();
     let mut lines = vec![format!("{} joint(s), {} piece(s) (clearance {} mm):", joints.len(), pieces.len(), num(clearance))];
     for piece in &pieces {
         lines.push(format!("  {}: {}", piece["label"].as_str().unwrap_or(""), dims(&piece["dimensions"])));
+    }
+    for n in r["notes"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        lines.push(format!("  Note: {n}"));
+    }
+    if in_place {
+        lines.push("Printed assembled: one piece, standing. Slice without supports (or supports from the build plate only).".into());
     }
     lines.push("Pieces are numbered for assembly. Next: `view` with `show: \"pieces\"` to look, `print_plates` to export (ball cups print mouth up).".into());
     Ok(Output::new(lines.join("\n"), r))

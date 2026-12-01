@@ -26,6 +26,9 @@ export interface ArticulatePanelProps {
   onMeasure: (index: number) => void;
   /** Arma las piezas con todas las articulaciones */
   onApply: () => void;
+  /** Imprimir ya armada, en una sola pieza */
+  inPlace: boolean;
+  onInPlace: (on: boolean) => void;
   /** Propone franjas en las articulaciones del esqueleto (si hay esqueleto) */
   onPropose?: () => void;
   /** Guarda la hoja de armado (después de aplicar) */
@@ -350,12 +353,23 @@ export const ArticulatePanel: Component<ArticulatePanelProps> = (props) => {
 
       <Show when={props.bands.length > 0 && !props.test.on}>
         <div class="space-y-2 pt-2 border-t border-border/50">
+          <label class="flex items-center gap-2 text-[11px] text-text cursor-pointer">
+            <input type="checkbox" checked={props.inPlace} onChange={(e) => props.onInPlace(e.currentTarget.checked)} />
+            {t("Imprimir ya armada (en una sola pieza)")}
+          </label>
+          <Show when={props.inPlace}>
+            <p class="text-[10px] text-text-dim">
+              {t("Sale de la impresora armada y moviéndose, sin encajar nada: de pie, con holgura de al menos 0,4 mm, el pasador impreso dentro y los techos en punta. Lamínala sin soportes. Prueba antes el movimiento con piezas sueltas: ya armada no se mueve en pantalla.")}
+            </p>
+          </Show>
           <Button size="sm" variant="primary" fullWidth icon={<Icons.Bone size={14} />} disabled={!canApply()} loading={props.busy} onClick={props.onApply}>
             {t("Aplicar articulaciones")}
           </Button>
-          <p class="text-[10px] text-text-dim">
-            {t("Arma las piezas: el cuerpo, cada parte que cuelga y los pasadores. Quedan en Piezas para verlas, ponerlas en placas y exportarlas.")}
-          </p>
+          <Show when={!props.inPlace}>
+            <p class="text-[10px] text-text-dim">
+              {t("Arma las piezas: el cuerpo, cada parte que cuelga y los pasadores. Quedan en Piezas para verlas, ponerlas en placas y exportarlas.")}
+            </p>
+          </Show>
         </div>
       </Show>
     </div>

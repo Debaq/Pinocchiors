@@ -496,4 +496,19 @@ fn articulate_a_leg_and_export_plates() {
     let plate = dir.path().join("plate.stl");
     let (text, data) = ok(&s, "print_plates", json!({ "path": plate, "spacing": 2 }));
     assert!(data["files"].as_array().is_some_and(|f| !f.is_empty()), "{text}");
+
+    // Ya armada: una sola pieza, de pie
+    let (text, data) = ok(
+        &s,
+        "print_articulate",
+        json!({ "in_place": true, "joints": [
+            { "point": [6, 6, 12], "direction": [0, 0, -1], "kind": "ball" },
+            { "point": [6, 6, 5], "direction": [0, 0, -1], "kind": "hinge", "width": 4 }
+        ] }),
+    );
+    assert_eq!(data["piece_count"].as_u64(), Some(1), "{text}");
+    assert!(text.contains("Figura armada") && text.contains("without supports"), "{text}");
+    let plate = dir.path().join("armada.stl");
+    let (text, data) = ok(&s, "print_plates", json!({ "path": plate, "spacing": 2 }));
+    assert_eq!(data["files"].as_array().map(Vec::len), Some(1), "{text}");
 }

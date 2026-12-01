@@ -5365,7 +5365,10 @@ pub mod bridge {
                 let width: Option<f64> = args.get("widthMm").and_then(Value::as_f64);
                 ok(crate::articulated::articulated_band_at_impl(state, arg(args, "point")?, arg(args, "normal")?, width)?)
             }
-            "articulated_apply" => ok(crate::articulated::articulated_apply_impl(state, &arg::<Vec<crate::articulated::JointInput>>(args, "joints")?, arg(args, "clearance")?, arg(args, "minWall")?)?),
+            "articulated_apply" => {
+                let in_place = args.get("inPlace").and_then(Value::as_bool).unwrap_or(false);
+                ok(crate::articulated::articulated_apply_impl(state, &arg::<Vec<crate::articulated::JointInput>>(args, "joints")?, arg(args, "clearance")?, arg(args, "minWall")?, in_place)?)
+            }
             "articulated_rig" => ok(crate::articulated::articulated_rig_impl(state)?),
             "add_print_joints" => {
                 let fit: Option<crate::print_prep::FitInput> = arg(args, "fit")?;
