@@ -286,6 +286,9 @@ pub struct JointLink {
     pub side: [Real; 3],
     /// Índices (en `extras`) de sus piezas sueltas (el pasador)
     pub extras: Vec<usize>,
+    /// Medida principal y hasta dónde mirar choques (mm), para medir cuánto dobla después
+    pub size: Real,
+    pub reach: Real,
 }
 
 /// El modelo con todas sus articulaciones
@@ -325,6 +328,8 @@ pub fn build_joints(mesh: &Mesh, joints: &[(Band, MechanismParams)]) -> Result<A
                         axis: built.axis,
                         side: built.side,
                         extras: (first_extra..out.extras.len()).collect(),
+                        size: built.size,
+                        reach: built.reach,
                     });
                     done = true;
                     break;

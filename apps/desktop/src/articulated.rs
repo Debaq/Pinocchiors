@@ -139,26 +139,26 @@ pub struct ProposalInput {
 pub async fn articulated_propose(app: AppHandle, candidates: Vec<ProposalInput>) -> Result<Vec<Option<BandView>>, String> {
     in_background(app, move |state| {
         let (mesh, k) = model_mm(state)?;
-        Ok(candidates
-            .iter()
-            .map(|c| {
-                let (a, b) = (point_in(c.from, k), point_in(c.to, k));
-                let dir = Vector3::new(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
-                let mut last = None;
-                for &t in &c.starts {
-                    let p = Vector3::new(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t);
-                    let Ok(band) = p3d::band_at(&mesh, p, dir) else { continue };
-                    let v = view(&mesh, &band, k);
-                    if v.issue.is_none() {
-                        return Some(v);
-                    }
-                    last = Some(v);
-                }
-                last
-            })
-            .collect())
+        Ok(candidates.iter().map(|c| band_along(&mesh, k, c)).collect())
     })
     .await
+}
+
+/// La primera franja que sirve a lo largo de un hueso (o la última probada, con su aviso)
+fn band_along(mesh: &pinocchio_mesh::Mesh, k: f64, c: &ProposalInput) -> Option<BandView> {
+    let (a, b) = (point_in(c.from, k), point_in(c.to, k));
+    let dir = Vector3::new(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+    let mut last = None;
+    for &t in &c.starts {
+        let p = Vector3::new(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t);
+        let Ok(band) = p3d::band_at(mesh, p, dir) else { continue };
+        let v = view(mesh, &band, k);
+        if v.issue.is_none() {
+            return Some(v);
+        }
+        last = Some(v);
+    }
+    last
 }
 
 /// Endereza una franja en su lugar: la dirección donde el corte es más chico, sin cambiar el ancho
@@ -324,6 +324,8 @@ pub(crate) fn articulated_apply_impl(state: &AppState, joints: &[JointInput], cl
                 axis: dir_out(j.axis),
                 side: dir_out(j.side),
                 pins: j.extras.iter().map(|&e| n_parts + e).collect(),
+                size: j.size,
+                reach: j.reach,
             }
         })
         .collect();
@@ -382,6 +384,11 @@ pub struct RigJoint {
     /// Piezas sueltas de esta articulación (el pasador de la bisagra)
     #[serde(default)]
     pub pins: Vec<usize>,
+    /// Medida principal y radio donde se miran choques (mm), para medir cuánto dobla
+    #[serde(default)]
+    pub size: f64,
+    #[serde(default)]
+    pub reach: f64,
 }
 
 /// Qué pieza cuelga de cuál, para mover las piezas en pantalla
@@ -504,10 +511,6 @@ pub async fn articulated_check_pose(app: AppHandle, transforms: Vec<[f64; 16]>) 
     in_background(app, move |state| {
         let k = mm_per_unit(state);
         with_rig(state, |r, pieces| {
-            if r.checker.is_none() {
-                let meshes: Vec<pinocchio_mesh::Mesh> = pieces.iter().map(|p| to_print_space(&p.mesh, k)).collect();
-                r.checker = Some(p3d::PoseChecker::new(&meshes).map_err(|e| e.to_string())?);
-            }
             // Escena → mm con Z arriba: A' = R·A·Rᵀ, t' = k·R·t, con R(x, y, z) = (x, −z, y)
             let rot = |v: [f64; 3]| [v[0], -v[2], v[1]];
             let to_print = |m: &[f64; 16]| -> [f64; 12] {
@@ -521,11 +524,363 @@ pub async fn articulated_check_pose(app: AppHandle, transforms: Vec<[f64; 16]>) 
                 [cx[0], cx[1], cx[2], cy[0], cy[1], cy[2], cz[0], cz[1], cz[2], k * t[0], k * t[1], k * t[2]]
             };
             let mats: Vec<[f64; 12]> = transforms.iter().map(to_print).collect();
-            let solid: Vec<usize> = (0..pieces.len()).filter(|&i| r.owner[i].is_none()).collect();
-            let pairs: Vec<(usize, usize)> = solid.iter().enumerate().flat_map(|(n, &a)| solid[n + 1..].iter().map(move |&b| (a, b))).collect();
-            let hits = r.checker.as_ref().unwrap().colliding(&mats, &pairs).map_err(|e| e.to_string())?;
-            Ok(hits.into_iter().map(|(a, b)| [a, b]).collect())
+            Ok(colliding_print(r, pieces, k, &mats)?.into_iter().map(|(a, b)| [a, b]).collect())
         })
     })
     .await
+}
+
+/// Pares de piezas que se pisan con matrices en mm, Z arriba (sin los pasadores)
+fn colliding_print(r: &mut ArticulatedRig, pieces: &[p3d::LabeledPiece], k: f64, mats: &[[f64; 12]]) -> Result<Vec<(usize, usize)>, String> {
+    if r.checker.is_none() {
+        let meshes: Vec<pinocchio_mesh::Mesh> = pieces.iter().map(|p| to_print_space(&p.mesh, k)).collect();
+        r.checker = Some(p3d::PoseChecker::new(&meshes).map_err(|e| e.to_string())?);
+    }
+    let solid: Vec<usize> = (0..pieces.len()).filter(|&i| r.owner[i].is_none()).collect();
+    let pairs: Vec<(usize, usize)> = solid.iter().enumerate().flat_map(|(n, &a)| solid[n + 1..].iter().map(move |&b| (a, b))).collect();
+    r.checker.as_ref().unwrap().colliding(mats, &pairs).map_err(|e| e.to_string())
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// PARA LA IA: PROPONER, MEDIR, PROBAR UNA POSE Y HOJA DE ARMADO
+// ═══════════════════════════════════════════════════════════════════════════
+
+/// Una articulación que conviene poner, sacada del esqueleto
+#[derive(Debug, Clone, Serialize)]
+pub struct Suggested {
+    /// Articulación del esqueleto y su hija
+    pub bone: String,
+    pub child: String,
+    pub kind: p3d::MechanismKind,
+    /// La franja encontrada (escena), con su ancho en mm
+    pub band: BandInput,
+    /// Bisagra: giro del eje automático para que doble como el esqueleto (grados)
+    pub hinge_turn_deg: f64,
+    /// Lugar para el mecanismo (mm)
+    pub room_mm: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SuggestResult {
+    pub joints: Vec<Suggested>,
+    /// Huesos donde no se puso (muy finos o no se pudo cortar), con el motivo
+    pub skipped: Vec<(String, String)>,
+}
+
+/// Qué tipo de articulación va en una cadena del esqueleto, por el nombre de sus huesos
+enum ChainRole {
+    /// Rótula en la base y bisagras en las del medio (patas, brazos, alas)
+    Limb,
+    /// Eslabones en todas (colas, tentáculos, trompas)
+    Chain,
+    /// Rótula en la base (cuello y cabeza)
+    Head,
+    /// Nada (dedos, orejas, ojos…)
+    Skip,
+}
+
+fn chain_role(names: &[&str]) -> ChainRole {
+    let has = |words: &[&str]| names.iter().any(|n| {
+        let n = n.to_lowercase();
+        words.iter().any(|w| n.contains(w))
+    });
+    if has(&["finger", "thumb", "toe", "digit", "dedo", "pulgar", "ear", "oreja", "eye", "ojo", "jaw", "mandib", "mouth", "boca", "antenna", "antena", "horn", "cuerno", "fang", "colmillo"]) {
+        ChainRole::Skip
+    } else if has(&["tail", "cola", "tentacle", "tentac", "trunk", "trompa", "abdomen"]) {
+        ChainRole::Chain
+    } else if has(&["head", "cabeza", "neck", "cuello", "skull"]) {
+        ChainRole::Head
+    } else {
+        ChainRole::Limb
+    }
+}
+
+/// Cadenas sin ramas que salen de una ramificación (o de la raíz) y terminan en una punta: cada
+/// una es (articulaciones de la base a la punta). Como `analyzeBody` de la app, más simple
+fn skeleton_chains(bones: &[crate::commands::BoneData]) -> Vec<Vec<usize>> {
+    let n = bones.len();
+    let mut children = vec![Vec::new(); n];
+    for (i, b) in bones.iter().enumerate() {
+        if let Some(p) = b.parent.filter(|&p| p < n) {
+            children[p].push(i);
+        }
+    }
+    let starts: Vec<usize> = (0..n).filter(|&i| bones[i].parent.is_some_and(|p| p < n && (children[p].len() >= 2 || bones[p].parent.is_none()))).collect();
+    starts
+        .into_iter()
+        .map(|s| {
+            let mut chain = vec![s];
+            let mut cur = s;
+            while children[cur].len() == 1 {
+                cur = children[cur][0];
+                chain.push(cur);
+            }
+            chain
+        })
+        .filter(|c| c.len() >= 2)
+        .collect()
+}
+
+/// Propone articulaciones desde el esqueleto del modelo (como «Proponer desde el esqueleto»)
+pub(crate) fn articulated_suggest_impl(state: &AppState) -> Result<SuggestResult, String> {
+    let skel = crate::commands::skeleton_data_impl(state).map_err(|_| "El modelo no tiene esqueleto: ponle uno en la sección Esqueleto".to_string())?;
+    let bones = &skel.bones;
+    let (mesh, k) = model_mm(state)?;
+    let pos = |i: usize| bones[i].position;
+    let sub = |a: [f64; 3], b: [f64; 3]| Vector3::new(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+    let mut out = SuggestResult { joints: Vec::new(), skipped: Vec::new() };
+    let try_add = |chain: &[usize], at: usize, kind: p3d::MechanismKind, starts: &[f64], axis: Option<Vector3>, out: &mut SuggestResult| {
+        let (j, c) = (chain[at], chain[at + 1]);
+        let input = ProposalInput { from: pos(j), to: pos(c), starts: starts.to_vec() };
+        let name = bones[j].name.clone();
+        let Some(v) = band_along(&mesh, k, &input) else {
+            out.skipped.push((name, "el plano no toca el modelo".into()));
+            return;
+        };
+        if let Some(issue) = &v.issue {
+            out.skipped.push((name, issue.to_string()));
+            return;
+        }
+        let room = v.inner_diameter_mm - 2.0 * 1.6;
+        if room < 3.0 {
+            out.skipped.push((name, "muy delgado para un mecanismo".into()));
+            return;
+        }
+        // Encima de otra ya propuesta (a menos de un cuarto del hueso): no
+        let bone_len = sub(pos(c), pos(j)).length();
+        if out.joints.iter().any(|s| sub(s.band.center, v.band.center).length() < 0.25 * bone_len) {
+            return;
+        }
+        // Eje de la bisagra (escena) → giro del eje automático (en mm, Z arriba)
+        let hinge_turn_deg = axis
+            .map(|a| {
+                let a = dir_in([a.x(), a.y(), a.z()]);
+                let n = dir_in(v.band.normal);
+                let (x, y) = (p3d::hinge_axis(n, 0.0), p3d::hinge_axis(n, 90.0));
+                let dot = |u: [f64; 3]| u[0] * a[0] + u[1] * a[1] + u[2] * a[2];
+                dot(y).atan2(dot(x)).to_degrees().round()
+            })
+            .unwrap_or(0.0);
+        out.joints.push(Suggested { bone: name, child: bones[c].name.clone(), kind, band: v.band, hinge_turn_deg, room_mm: room });
+    };
+    for chain in skeleton_chains(bones) {
+        let names: Vec<&str> = chain.iter().map(|&i| bones[i].name.as_str()).collect();
+        match chain_role(&names) {
+            ChainRole::Skip => {}
+            ChainRole::Head => try_add(&chain, 0, p3d::MechanismKind::Ball, &[0.0, 0.15, 0.3], None, &mut out),
+            ChainRole::Chain => {
+                for at in 0..chain.len() - 1 {
+                    try_add(&chain, at, p3d::MechanismKind::Link, &[0.0, 0.15, 0.3], None, &mut out);
+                }
+            }
+            ChainRole::Limb => {
+                try_add(&chain, 0, p3d::MechanismKind::Ball, &[0.0, 0.12, 0.25, 0.4], None, &mut out);
+                for at in 1..chain.len() - 1 {
+                    let din = sub(pos(chain[at]), pos(chain[at - 1]));
+                    let dout = sub(pos(chain[at + 1]), pos(chain[at]));
+                    let bend = din.cross(&dout);
+                    // Dobla en el plano del hueso doblado; si está recto, de lado a lado (X del modelo)
+                    let axis = if bend.length() > 0.05 * din.length() * dout.length() { bend.normalize() } else { Vector3::new(1.0, 0.0, 0.0) };
+                    try_add(&chain, at, p3d::MechanismKind::Hinge, &[0.0, 0.1, 0.2, 0.3], Some(axis), &mut out);
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Cuánto dobla cada articulación armada
+#[derive(Debug, Clone, Serialize)]
+pub struct JointBend {
+    pub joint: usize,
+    pub kind: p3d::MechanismKind,
+    pub parent: String,
+    pub child: String,
+    pub limits: Vec<p3d::BendLimit>,
+}
+
+/// Mide cuánto dobla cada articulación de las piezas armadas (la pieza que cuelga contra su madre)
+pub(crate) fn articulated_bend_all_impl(state: &AppState) -> Result<Vec<JointBend>, String> {
+    let k = mm_per_unit(state);
+    with_rig(state, |r, pieces| {
+        if r.joints.is_empty() {
+            return Err("La figura está armada en una sola pieza: aplica las articulaciones sin «ya armada» para medir".into());
+        }
+        r.joints
+            .iter()
+            .enumerate()
+            .map(|(i, j)| {
+                let built = p3d::JointBuild {
+                    parent: to_print_space(&pieces[j.parent].mesh, k),
+                    child: to_print_space(&pieces[j.child].mesh, k),
+                    extras: Vec::new(),
+                    size: if j.size > 0.0 { j.size } else { 5.0 },
+                    kind: j.kind,
+                    pivot: point_in(j.pivot, k),
+                    axis: dir_in(j.axis),
+                    side: dir_in(j.side),
+                    reach: if j.reach > 0.0 { j.reach } else { 30.0 },
+                    notes: Vec::new(),
+                };
+                let limits = p3d::bend_range(&built).map_err(|e| e.to_string())?;
+                Ok(JointBend { joint: i + 1, kind: j.kind, parent: pieces[j.parent].label.clone(), child: pieces[j.child].label.clone(), limits })
+            })
+            .collect()
+    })
+}
+
+/// Giro de una articulación en una pose: cuánto dobla y hacia dónde (alrededor de la franja, 0 =
+/// hacia el lado de referencia; en la bisagra, el signo dice hacia qué lado)
+#[derive(Debug, Clone, Copy, Deserialize)]
+pub struct PoseTurn {
+    pub joint: usize,
+    pub angle_deg: f64,
+    #[serde(default)]
+    pub toward_deg: f64,
+}
+
+/// Qué piezas chocan con la figura en esa pose (las articulaciones que no se nombran quedan rectas)
+pub(crate) fn articulated_pose_check_impl(state: &AppState, pose: &[PoseTurn]) -> Result<Vec<[String; 2]>, String> {
+    let k = mm_per_unit(state);
+    with_rig(state, |r, pieces| {
+        if r.joints.is_empty() {
+            return Err("La figura está armada en una sola pieza: no se puede mover".into());
+        }
+        let v = |a: [f64; 3]| Vector3::new(a[0], a[1], a[2]);
+        // Matriz 3×4 por columnas en mm, Z arriba; se compone madre · giro alrededor del centro
+        type M = [[f64; 4]; 3];
+        let ident: M = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+        let mul = |a: &M, b: &M| -> M {
+            let mut o = [[0.0; 4]; 3];
+            for i in 0..3 {
+                for j in 0..4 {
+                    o[i][j] = (0..3).map(|t| a[i][t] * b[t][j]).sum::<f64>() + if j == 3 { a[i][3] } else { 0.0 };
+                }
+            }
+            o
+        };
+        let rot_about = |p: Vector3, axis: Vector3, deg: f64| -> M {
+            let u = axis.normalize();
+            let (s, c) = deg.to_radians().sin_cos();
+            let t = 1.0 - c;
+            let (x, y, z) = (u.x(), u.y(), u.z());
+            let r3 = [[c + x * x * t, x * y * t - z * s, x * z * t + y * s], [y * x * t + z * s, c + y * y * t, y * z * t - x * s], [z * x * t - y * s, z * y * t + x * s, c + z * z * t]];
+            let pv = [p.x(), p.y(), p.z()];
+            let mut m = [[0.0; 4]; 3];
+            for i in 0..3 {
+                for j in 0..3 {
+                    m[i][j] = r3[i][j];
+                }
+                m[i][3] = pv[i] - (0..3).map(|j| r3[i][j] * pv[j]).sum::<f64>();
+            }
+            m
+        };
+        let mut mats: Vec<M> = vec![ident; pieces.len()];
+        for (i, j) in r.joints.iter().enumerate() {
+            let turn = pose.iter().find(|t| t.joint == i + 1);
+            let local = match turn {
+                Some(t) if t.angle_deg != 0.0 => {
+                    let (pivot, z, x) = (v(point_in(j.pivot, k)), v(dir_in(j.axis)), v(dir_in(j.side)));
+                    let axis = match j.kind {
+                        p3d::MechanismKind::Hinge => x,
+                        p3d::MechanismKind::Swivel => z,
+                        _ => {
+                            let a = t.toward_deg.to_radians();
+                            let d = x * a.cos() + z.cross(&x) * a.sin();
+                            z.cross(&d)
+                        }
+                    };
+                    rot_about(pivot, axis, t.angle_deg)
+                }
+                _ => ident,
+            };
+            mats[j.child] = mul(&mats[j.parent], &local);
+        }
+        for (i, o) in r.owner.iter().enumerate() {
+            if let Some(o) = o {
+                mats[i] = mats[*o];
+            }
+        }
+        let flat: Vec<[f64; 12]> = mats.iter().map(|m| [m[0][0], m[1][0], m[2][0], m[0][1], m[1][1], m[2][1], m[0][2], m[1][2], m[2][2], m[0][3], m[1][3], m[2][3]]).collect();
+        let hits = colliding_print(r, pieces, k, &flat)?;
+        Ok(hits.into_iter().map(|(a, b)| [pieces[a].label.clone(), pieces[b].label.clone()]).collect())
+    })
+}
+
+/// Escribe la hoja de armado (HTML) de las piezas armadas
+pub(crate) fn articulated_sheet_impl(state: &AppState, path: &str) -> Result<usize, String> {
+    let html = with_rig(state, |r, pieces| {
+        if r.joints.is_empty() {
+            return Err("La figura está armada en una sola pieza: no hace falta hoja de armado".into());
+        }
+        let esc = |x: &str| x.replace('&', "&amp;").replace('<', "&lt;");
+        let name = |i: usize| esc(&pieces[i].label);
+        let steps: Vec<String> = r
+            .joints
+            .iter()
+            .map(|j| {
+                let (child, parent) = (name(j.child), name(j.parent));
+                match j.kind {
+                    p3d::MechanismKind::Hinge => {
+                        let pin: Vec<String> = j.pins.iter().map(|&p| format!("«{}»", name(p))).collect();
+                        if pin.is_empty() {
+                            format!("Pon la lengüeta de «{child}» entre las dos mejillas de «{parent}» y pasa un pasador por los agujeros.")
+                        } else {
+                            format!("Pon la lengüeta de «{child}» entre las dos mejillas de «{parent}» y pasa {} por los agujeros (sirve también un trozo de filamento de 1,75 mm).", pin.join(", "))
+                        }
+                    }
+                    p3d::MechanismKind::Swivel => format!("Empuja el eje de «{child}» en el agujero de «{parent}» hasta que la cabeza pase y quede girando."),
+                    _ => format!("Empuja la bola de «{child}» en la copa de «{parent}» hasta que entre con un clic."),
+                }
+            })
+            .collect();
+        Ok(format!(
+            "<!doctype html><html lang=\"es\"><head><meta charset=\"utf-8\"><title>Hoja de armado</title>\n<style>body{{font:16px/1.5 system-ui,sans-serif;max-width:720px;margin:2rem auto;padding:0 1rem;color:#222}}h1{{font-size:1.5rem}}li{{margin:.6rem 0}}.pieces{{columns:2;font-size:.95rem;color:#444}}</style></head><body>\n<h1>Hoja de armado</h1>\n<p>Cada pieza lleva un número. Arma en este orden; si una unión entra muy dura, lija un poco la bola o el eje.</p>\n<h2>Piezas</h2><ul class=\"pieces\">{}</ul>\n<h2>Pasos</h2><ol>{}</ol></body></html>",
+            (0..pieces.len()).map(|i| format!("<li>{}</li>", name(i))).collect::<String>(),
+            steps.iter().map(|s| format!("<li>{s}</li>")).collect::<String>()
+        ))
+    })?;
+    std::fs::write(path, &html).map_err(|e| format!("No se pudo escribir la hoja de armado: {e}"))?;
+    Ok(html.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::BoneData;
+
+    fn bone(name: &str, position: [f64; 3], parent: Option<usize>) -> BoneData {
+        BoneData { name: name.into(), position, parent, is_leaf: false }
+    }
+
+    #[test]
+    fn cadenas_y_papeles_del_esqueleto() {
+        let bones = vec![
+            bone("hips", [0.0, 10.0, 0.0], None),
+            bone("spine", [0.0, 13.0, 0.0], Some(0)),
+            bone("neck", [0.0, 16.0, 0.0], Some(1)),
+            bone("head", [0.0, 18.0, 0.0], Some(2)),
+            bone("shoulder_l", [-2.0, 15.0, 0.0], Some(1)),
+            bone("elbow_l", [-4.0, 12.0, 0.0], Some(4)),
+            bone("hand_l", [-5.0, 9.0, 0.0], Some(5)),
+            bone("finger_l", [-5.5, 8.0, 0.0], Some(6)),
+            bone("thumb_l", [-5.0, 8.0, 0.5], Some(6)),
+            bone("hip_l", [-1.0, 10.0, 0.0], Some(0)),
+            bone("knee_l", [-1.0, 5.0, 0.4], Some(9)),
+            bone("foot_l", [-1.0, 0.0, 0.0], Some(10)),
+            bone("tail_1", [0.0, 10.0, -1.0], Some(0)),
+            bone("tail_2", [0.0, 9.0, -3.0], Some(12)),
+        ];
+        let chains = skeleton_chains(&bones);
+        let names: Vec<Vec<&str>> = chains.iter().map(|c| c.iter().map(|&i| bones[i].name.as_str()).collect()).collect();
+        assert!(names.contains(&vec!["hip_l", "knee_l", "foot_l"]), "{names:?}");
+        assert!(names.contains(&vec!["neck", "head"]), "{names:?}");
+        // El brazo termina en la mano (ramifica en dedos); los dedos son cadenas aparte
+        assert!(names.contains(&vec!["shoulder_l", "elbow_l", "hand_l"]), "{names:?}");
+        assert!(names.contains(&vec!["tail_1", "tail_2"]), "{names:?}");
+        assert!(matches!(chain_role(&["hip_l", "knee_l", "foot_l"]), ChainRole::Limb));
+        assert!(matches!(chain_role(&["neck", "head"]), ChainRole::Head));
+        assert!(matches!(chain_role(&["tail_1", "tail_2"]), ChainRole::Chain));
+        assert!(matches!(chain_role(&["finger_l"]), ChainRole::Skip));
+    }
 }

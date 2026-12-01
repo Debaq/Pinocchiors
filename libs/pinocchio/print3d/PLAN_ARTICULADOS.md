@@ -224,6 +224,20 @@ en la app y en la impresora):
   hueco de la franja (puente sobre aire); laminar sin soportes. Falta probar qué holgura y qué ancho
   de franja funcionan de verdad.
 
+### Conector con IA completo ✅
+
+2026-12-01 (pedido: «todo se conecta con la IA?»). Además de `print_articulate`:
+- `print_articulate_suggest` (solo mira): propone desde el esqueleto del modelo. Versión en Rust de las
+  propuestas (`skeleton_chains` + `chain_role` por nombres; la app sigue usando `analyzeBody`), prueba la
+  franja a lo largo del hueso (`band_along`) y devuelve `joints` listos para `print_articulate`.
+  `commands::skeleton_data_impl` separado de `get_skeleton_data`.
+- `print_articulate_check` (solo mira): cuánto dobla cada articulación (`articulated_bend_all`, con
+  `size`/`reach` guardados en `RigJoint`) y, con `pose`, qué piezas chocan (`articulated_pose_check`).
+- `print_assembly_sheet` (escribe): la hoja de armado en HTML (`articulated_sheet`).
+- Pruebas: `apps/mcp/tests/mesh.rs::articulate_a_leg_and_export_plates` (medir, pose que choca, hoja,
+  aviso sin esqueleto) y `articulated::tests::cadenas_y_papeles_del_esqueleto`. Falta probar la propuesta
+  con un esqueleto real por el conector (no hay herramienta de esqueleto en el conector).
+
 ## Dónde va el código
 
 - Biblioteca: módulo nuevo `articulated/` en `libs/pinocchio/print3d/src` (`local_cut.rs`,

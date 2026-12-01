@@ -7,9 +7,9 @@ use serde_json::{json, Value};
 use super::cad::num;
 use super::mesh::{dims, model_line, need_model, output_path, size};
 use super::{arg_bool, arg_str, Ctx, Effect, Fail, Output, Tool};
-use crate::mcp::schema::{array, boolean, integer, number_in, object, one_of, point, Prop};
+use crate::mcp::schema::{array, boolean, integer, number_in, object, one_of, point, string, Prop};
 
-pub const TOOLS: &[Tool] = &[CHECK, SCALE, ORIENT, CUT, JOINTS, ARTICULATE, PLATES, PREPARE, SKIN];
+pub const TOOLS: &[Tool] = &[CHECK, SCALE, ORIENT, CUT, JOINTS, ARTICULATE_SUGGEST, ARTICULATE, ARTICULATE_CHECK, ASSEMBLY_SHEET, PLATES, PREPARE, SKIN];
 
 const PRINTER_HELP: &str = "Printer: a preset name (\"Creality Ender 3\", \"Creality K1\", \"Prusa MK4\", \"Prusa MINI\", \
 \"Bambu Lab X1 / P1\", \"Voron 2.4 (350)\"; default Ender 3) or {\"build_volume\": [x, y, z], \"nozzle\": 0.4, \"layer_height\": 0.2}";
@@ -195,6 +195,131 @@ fn articulate(ctx: &Ctx, args: &Value) -> Result<Output, Fail> {
     }
     lines.push("Pieces are numbered for assembly. Next: `view` with `show: \"pieces\"` to look, `print_plates` to export (ball cups print mouth up).".into());
     Ok(Output::new(lines.join("\n"), r))
+}
+
+const ARTICULATE_SUGGEST: Tool = Tool {
+    name: "print_articulate_suggest",
+    title: "Suggest joints from the skeleton",
+    description: "Looks at the model's skeleton (set in the app's Skeleton section) and suggests where joints go: \
+ball joints at hips, shoulders and the head, hinges at knees and elbows (axis following how the limb bends), links \
+along tails, tentacles and trunks; fingers and other thin parts are left out. Each suggestion was test-cut on the mesh \
+and has room for a mechanism. Changes nothing: pass the returned `joints` (edit them if you like) to \
+`print_articulate`. Example: {}.",
+    input: || object(&[]),
+    effect: Effect::Read,
+    run: articulate_suggest,
+};
+
+/// Escena (Y arriba, unidades) → como se muestra (Z arriba, mm)
+fn shown_mm(v: &Value, scale: f64) -> Value {
+    let c = |i: usize| v[i].as_f64().unwrap_or(0.0);
+    let r = |x: f64| (x * scale * 1000.0).round() / 1000.0;
+    json!([r(c(0)), r(-c(2)), r(c(1))])
+}
+
+fn articulate_suggest(ctx: &Ctx, _args: &Value) -> Result<Output, Fail> {
+    need_model(ctx)?;
+    let k = ctx.call("cad_mm_per_unit", json!({}))?.as_f64().unwrap_or(1.0);
+    let r = ctx.call("articulated_suggest", json!({})).map_err(|e| e.hint("the model needs a skeleton: fit one in the app's Skeleton section"))?;
+    let mut joints = Vec::new();
+    let mut lines = Vec::new();
+    for j in r["joints"].as_array().into_iter().flatten() {
+        let kind = j["kind"].as_str().unwrap_or("ball");
+        let mut out = json!({
+            "point": shown_mm(&j["band"]["center"], k),
+            "direction": shown_mm(&j["band"]["normal"], 1.0),
+            "kind": kind,
+            "width": (j["band"]["width_mm"].as_f64().unwrap_or(0.0) * 100.0).round() / 100.0,
+        });
+        if kind == "hinge" {
+            out["hinge_turn"] = j["hinge_turn_deg"].clone();
+        }
+        lines.push(format!("  {} → {}: {kind}, room for a {} mm mechanism", j["bone"].as_str().unwrap_or(""), j["child"].as_str().unwrap_or(""), num(j["room_mm"].as_f64().unwrap_or(0.0))));
+        joints.push(out);
+    }
+    let skipped: Vec<String> = r["skipped"].as_array().into_iter().flatten().map(|s| format!("{} ({})", s[0].as_str().unwrap_or(""), s[1].as_str().unwrap_or(""))).collect();
+    let mut text = vec![format!("{} joint(s) suggested:", joints.len())];
+    text.extend(lines);
+    if !skipped.is_empty() {
+        text.push(format!("Left out: {}", skipped.join(", ")));
+    }
+    text.push("Next: `print_articulate` with these `joints` (add `one_way`/`stop` to knees, `in_place` to print it assembled).".into());
+    Ok(Output::new(text.join("\n"), json!({ "joints": joints, "skipped": skipped })))
+}
+
+const ARTICULATE_CHECK: Tool = Tool {
+    name: "print_articulate_check",
+    title: "How far the joints bend, and collisions in a pose",
+    description: "After `print_articulate` (snap-together pieces, not `in_place`): measures how far each joint bends \
+before the hanging piece hits the one it hangs from (ball and link joints in 8 directions, hinges to each side; a \
+swivel turns all the way). With `pose`, also bends the joints you name (the rest stay straight; what hangs from a \
+joint moves with it) and reports which pieces collide. `pose` items: `joint` (1-based, in the order they were \
+applied), `angle` in degrees, and for ball joints `toward` in degrees around the limb. Example: {\"pose\": \
+[{\"joint\": 1, \"angle\": 30, \"toward\": 90}, {\"joint\": 2, \"angle\": -60}]}.",
+    input: || {
+        object(&[(
+            "pose",
+            array(
+                "Joints to bend for the collision check",
+                object(&[
+                    ("joint", integer("Joint number (1-based)", 1), true),
+                    ("angle", number_in("Bend angle in degrees (hinges: the sign picks the side)", -180.0, 180.0), true),
+                    ("toward", number_in("Ball joints: direction around the limb, degrees", -360.0, 360.0), false),
+                ]),
+            ),
+            false,
+        )])
+    },
+    effect: Effect::Read,
+    run: articulate_check,
+};
+
+fn articulate_check(ctx: &Ctx, args: &Value) -> Result<Output, Fail> {
+    let bends = ctx.call("articulated_bend_all", json!({})).map_err(|e| e.hint("apply joints first with `print_articulate` (without `in_place`)"))?;
+    let mut lines = vec!["How far each joint bends before it collides:".to_string()];
+    for b in bends.as_array().into_iter().flatten() {
+        let limits: Vec<f64> = b["limits"].as_array().into_iter().flatten().filter_map(|l| l["max_deg"].as_f64()).collect();
+        let what = match (b["kind"].as_str().unwrap_or(""), limits.as_slice()) {
+            ("swivel", _) | (_, []) => "turns around, does not bend".to_string(),
+            ("hinge", [a, b, ..]) => format!("{}° one way, {}° the other", num(*a), num(*b)),
+            (_, l) => {
+                let lo = l.iter().cloned().fold(f64::MAX, f64::min);
+                let hi = l.iter().cloned().fold(f64::MIN, f64::max);
+                format!("{}°–{}° depending on the side", num(lo), num(hi))
+            }
+        };
+        lines.push(format!("  {} ({}, {} in {}): {what}", b["joint"], b["kind"].as_str().unwrap_or(""), b["child"].as_str().unwrap_or(""), b["parent"].as_str().unwrap_or("")));
+    }
+    let mut data = json!({ "bends": bends });
+    if let Some(pose) = args.get("pose").and_then(Value::as_array) {
+        let turns: Vec<Value> = pose
+            .iter()
+            .map(|t| json!({ "joint": t["joint"].as_u64().unwrap_or(0), "angle_deg": t["angle"].as_f64().unwrap_or(0.0), "toward_deg": t["toward"].as_f64().unwrap_or(0.0) }))
+            .collect();
+        let hits = ctx.call("articulated_pose_check", json!({ "pose": turns }))?;
+        let pairs: Vec<String> = hits.as_array().into_iter().flatten().map(|p| format!("{} with {}", p[0].as_str().unwrap_or(""), p[1].as_str().unwrap_or(""))).collect();
+        lines.push(if pairs.is_empty() { "In that pose nothing collides.".into() } else { format!("In that pose these collide: {}", pairs.join("; ")) });
+        data["collisions"] = hits;
+    }
+    Ok(Output::new(lines.join("\n"), data))
+}
+
+const ASSEMBLY_SHEET: Tool = Tool {
+    name: "print_assembly_sheet",
+    title: "Write the assembly sheet",
+    description: "After `print_articulate` (snap-together pieces): writes an HTML page (in Spanish, for the person \
+who assembles it) with the numbered pieces and one step per joint (push the ball into the cup, put the tongue between \
+the cheeks and push the pin through, push the shaft in). `path` absolute, ending in .html. Example: \
+{\"path\": \"/home/me/armado.html\"}.",
+    input: || object(&[("path", string("Absolute path of the .html file"), true), ("overwrite", boolean("Replace the file if it exists"), false)]),
+    effect: Effect::Write,
+    run: assembly_sheet,
+};
+
+fn assembly_sheet(ctx: &Ctx, args: &Value) -> Result<Output, Fail> {
+    let path = output_path(args)?;
+    let bytes = ctx.call("articulated_sheet", json!({ "path": path })).map_err(|e| e.hint("apply joints first with `print_articulate` (without `in_place`)"))?;
+    Ok(Output::new(format!("Assembly sheet written to {} ({} bytes).", path.display(), bytes), json!({ "path": path, "bytes": bytes })))
 }
 
 // ─── Verificar ──────────────────────────────────────────────────────────────

@@ -489,6 +489,23 @@ fn articulate_a_leg_and_export_plates() {
     assert_eq!(data["piece_count"].as_u64(), Some(4), "{text}");
     assert!(text.contains("Pasador"), "{text}");
 
+    // Cuánto dobla cada una, y una pose que mete la pata en el cuerpo
+    let (text, data) = ok(&s, "print_articulate_check", json!({ "pose": [{ "joint": 1, "angle": 120, "toward": 0 }] }));
+    assert_eq!(data["bends"].as_array().map(Vec::len), Some(2), "{text}");
+    assert!(text.contains("collide"), "{text}");
+    let (text, data) = ok(&s, "print_articulate_check", json!({ "pose": [{ "joint": 1, "angle": 5 }] }));
+    assert!(data["collisions"].as_array().is_some_and(|c| c.is_empty()), "una pose chica no choca: {text}");
+
+    // Hoja de armado
+    let sheet = dir.path().join("armado.html");
+    ok(&s, "print_assembly_sheet", json!({ "path": sheet }));
+    let html = std::fs::read_to_string(&sheet).unwrap();
+    assert!(html.contains("Empuja la bola") && html.contains("Pasador"), "{html}");
+
+    // Sin esqueleto no hay propuestas: dice qué falta
+    let (text, _, err) = call(&s, "print_articulate_suggest", json!({}));
+    assert!(err && text.contains("skeleton"), "{text}");
+
     // Un punto fuera de toda pata dice cómo corregirlo
     let (text, _, err) = call(&s, "print_articulate", json!({ "joints": [{ "point": [200, 200, 200], "direction": [0, 0, -1] }] }));
     assert!(err && text.contains("point"), "{text}");

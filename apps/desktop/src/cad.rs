@@ -5370,6 +5370,10 @@ pub mod bridge {
                 ok(crate::articulated::articulated_apply_impl(state, &arg::<Vec<crate::articulated::JointInput>>(args, "joints")?, arg(args, "clearance")?, arg(args, "minWall")?, in_place)?)
             }
             "articulated_rig" => ok(crate::articulated::articulated_rig_impl(state)?),
+            "articulated_suggest" => ok(crate::articulated::articulated_suggest_impl(state)?),
+            "articulated_bend_all" => ok(crate::articulated::articulated_bend_all_impl(state)?),
+            "articulated_pose_check" => ok(crate::articulated::articulated_pose_check_impl(state, &arg::<Vec<crate::articulated::PoseTurn>>(args, "pose")?)?),
+            "articulated_sheet" => ok(crate::articulated::articulated_sheet_impl(state, &arg::<String>(args, "path")?)?),
             "add_print_joints" => {
                 let fit: Option<crate::print_prep::FitInput> = arg(args, "fit")?;
                 ok(crate::print_prep::add_print_joints_impl(state, &arg(args, "config")?, fit.as_ref())?)

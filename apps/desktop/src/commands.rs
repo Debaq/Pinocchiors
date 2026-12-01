@@ -2898,6 +2898,11 @@ fn mirror_vertices(positions: &[Vector3], plane: (Vector3, Vector3)) -> Vec<u32>
 /// Obtiene los datos del esqueleto embebido
 #[tauri::command]
 pub fn get_skeleton_data(state: State<'_, AppState>) -> Result<SkeletonData, String> {
+    skeleton_data_impl(&state)
+}
+
+/// El esqueleto como lo ve el visor (posiciones ajustadas a la malla si ya se ajustó)
+pub(crate) fn skeleton_data_impl(state: &AppState) -> Result<SkeletonData, String> {
     let skeleton_lock = state.skeleton.lock().unwrap();
     let skeleton_type = skeleton_lock.as_ref().ok_or("No hay esqueleto seleccionado")?;
 
