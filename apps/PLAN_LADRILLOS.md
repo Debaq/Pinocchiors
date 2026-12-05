@@ -1,0 +1,215 @@
+# Plan: modelos de ladrillos (interior estándar + cáscara a medida)
+
+Pedido 2026-12-05: convertir cualquier forma (STL, sólido de Diseñar o modelo de la
+app) en un modelo armable con ladrillos de encaje, pero de alta calidad: por dentro
+ladrillos estándar, por fuera piezas propias que conservan la forma real. Sumar
+métodos de tolerancia para que el encaje salga bien en cualquier impresora.
+
+En los textos de la app se dice «ladrillos» o «ladrillos compatibles»; nunca una marca.
+
+## Decisiones
+
+- **Dónde vive**: panel izquierdo «Ladrillos» dentro de Preparar para imprimir, al
+  lado de Articulados. No es área nueva ni modo de Diseñar.
+- **Diseñar entra en dos puntos**: los ladrillos estándar están en la Biblioteca como
+  piezas con medidas, y cualquier pieza generada se puede abrir en Diseñar, retocar y
+  devolver al conjunto.
+- **Camino mixto**: interior de ladrillos estándar (firme, se puede comprar o
+  imprimir) + cáscara de piezas a medida (lisa, fiel a la forma).
+- **Una sola entrada**: los tres orígenes se convierten primero en una malla cerrada;
+  de ahí en adelante el camino es el mismo.
+- **Tolerancias compartidas**: el valor medido de encaje se guarda por impresora +
+  material y lo usan ladrillos, articulados y uniones.
+- **Se rehace solo**: el resultado es una modificación del objeto; si cambia la forma
+  o un ajuste, se vuelve a generar (salvo las piezas fijadas a mano).
+
+## Medidas base
+
+Sistema estándar (se guardan en un solo lugar, `BrickSystem`):
+
+- Paso entre botones: 8,0 mm. Alto de ladrillo: 9,6 mm. Alto de placa: 3,2 mm (1/3).
+- Botón: Ø 4,8 mm, alto 1,7 mm. Pared: 1,5 mm. Holgura lateral: 0,1 mm por lado.
+- Tubo de abajo: Ø exterior 6,5 mm, interior 4,8 mm.
+
+Tamaños disponibles:
+
+- **Estándar (8 mm)**: compatible con ladrillos comprados. Va bien en resina y en
+  filamento con boquilla fina.
+- **Doble (16 mm)**: todo al doble; calza sobre el estándar. Recomendado para
+  filamento con boquilla de 0,4.
+- **Libre**: el usuario elige el paso (modelos gigantes o miniaturas); pierde la
+  compatibilidad con piezas compradas y la app lo avisa.
+
+## Fases
+
+### L0 — Sistema de medidas
+- `libs/pinocchio/print3d/src/bricks/` (módulo nuevo): `BrickSystem` con todas las
+  medidas, los tres tamaños y la conversión mm ↔ botones/placas.
+- Pruebas: medidas del estándar, el doble calza sobre el estándar.
+
+### L1 — Ladrillos como piezas
+- Generador con medidas: ladrillo, placa, baldosa lisa, pendiente, pendiente
+  invertida, redondo, esquina. Entradas: ancho × largo en botones, alto en placas.
+- Sale como sólido exacto (para Diseñar) y como malla (para imprimir).
+- Abajo: tubos en piezas de 2 o más de ancho, barras en las de 1 de ancho.
+- Biblioteca: pestaña «Ladrillos» con el generador; se insertan en cualquier diseño.
+- Pruebas: cada tipo cierra bien, dos ladrillos apilados no se pisan.
+
+### L2 — Encajes y tolerancias
+Se apoya en lo que ya existe en `calibration.rs` (`clearance_test`,
+`solve_hole_comp`) y en `Tolerances` de `config.rs`.
+
+- **Tira de prueba de encaje**: una placa chica con botones a varias holguras
+  (p. ej. −0,10 a +0,20 en pasos de 0,05) y su contraparte con huecos, cada una con
+  su número grabado. El usuario imprime, prueba y dice cuál calza.
+- **Ajuste «Encajes»** por impresora + material (en «Poner a punto»): guarda la
+  holgura elegida. `Tolerances` gana `stud_fit`; articulados y uniones leen el mismo
+  ajuste en vez de su valor fijo.
+- **Compensación de agujeros y contornos**: los agujeros salen chicos y los botones
+  grandes; se corrige en la pieza con el valor medido (el del bloque de calibración
+  si ya existe, o el de la tira).
+- **Primera capa**: bisel chico en la base de cada pieza para que el ensanche de la
+  primera capa no trabe el encaje.
+- **Encaje que perdona** (opción): botón hueco y tubo ranurado que ceden un poco;
+  aguanta más error de impresora a cambio de algo menos de agarre.
+- **Fuerza de agarre**: suave / normal / firme, que mueve la holgura alrededor del
+  valor medido (un modelo de exhibición quiere firme; uno para armar y desarmar, suave).
+- **Orientación**: botones siempre hacia arriba al imprimir; la app lo fija sola.
+- **Resina**: tira de prueba propia y uso de las compensaciones que ya tiene.
+- **Sin medir**: valores de partida razonables por tipo de impresora y un aviso de
+  que conviene imprimir la tira antes de un modelo grande.
+- Pruebas: la tira trae todas las holguras, el ajuste guardado cambia la pieza.
+
+### L3 — Rejilla
+- Entrada: malla cerrada (si no cierra, se ofrece Reparar antes).
+- El usuario elige tamaño (alto en ladrillos o en mm), orientación y dónde apoya.
+- Se llena una rejilla de celdas de 1 botón × 1 botón × 1 placa: cada celda queda
+  como dentro, fuera o borde (la superficie pasa por ella).
+- Vista previa en el visor: celdas de borde y de interior con colores distintos,
+  contador de botones y tamaño real.
+- Ajuste fino: mover la rejilla medio botón para que calce mejor con la forma
+  (simetría, pies, base plana).
+- Pruebas: esfera y cubo dan el número de celdas esperado; forma simétrica da
+  rejilla simétrica.
+
+### L4 — Interior de ladrillos estándar
+- Las celdas de dentro se juntan en ladrillos y placas lo más grandes posible,
+  usando solo los tipos que el usuario tiene marcados (lista de piezas disponibles).
+- **Trabado**: cada capa cruza las juntas de la de abajo; se revisa con un grafo de
+  conexiones que todo el modelo sea una sola pieza unida, sin columnas sueltas ni
+  costuras verticales largas. Donde falla, se rehace esa zona con otra combinación.
+- **Hueco**: opción de dejar solo una pared de N botones más columnas y vigas
+  internas; ahorra muchas piezas en modelos grandes.
+- **Estabilidad**: centro de peso sobre la base, aviso de partes que cuelgan con
+  poco agarre (brazos, colas) y propuesta de refuerzo.
+- Pruebas: ninguna celda queda sin pieza, todo conectado, ninguna pieza se pisa.
+
+### L5 — Cáscara a medida
+- Las celdas de borde se agrupan en piezas de buen tamaño (ni migas ni piezas
+  enormes), siguiendo la forma: una pieza por zona suave, cortes en las aristas.
+- Cada pieza: por fuera, la superficie real del modelo; por dentro, botones y
+  huecos que calzan con el interior o con otras piezas de cáscara.
+- **Reglas**: grosor mínimo, cada pieza agarra al menos N botones, se puede poner
+  desde arriba sin chocar (orden de armado posible).
+- **Casos sin encaje vertical** (bajo un voladizo, caras colgantes): encaje lateral
+  o pieza que entra desde abajo; si no hay salida, se une a la pieza vecina.
+- Detalles más finos que un botón quedan dentro de una sola pieza, sin cortarlos.
+- Recortes con las booleanas de mallas grandes que ya tiene la app.
+- Líneas de junta: opción de dejarlas a la vista (aspecto de ladrillos) o ajustadas
+  (aspecto liso).
+- Pruebas: cáscara + interior reconstruyen la forma dentro de una tolerancia,
+  ninguna pieza queda sin agarre, el orden de armado existe.
+
+### L6 — Colores
+- Color por pieza desde la textura o el color del modelo; el interior va en un
+  color cualquiera (no se ve).
+- Paleta: los filamentos o resinas que el usuario tiene; cada color del modelo se
+  acerca al más parecido.
+- Pintar a mano piezas o zonas. Los cortes de la cáscara pueden seguir los cambios
+  de color para que cada pieza sea de un solo color.
+- Pruebas: modelo de dos colores da piezas de dos colores con el corte en el límite.
+
+### L7 — Panel «Ladrillos»
+Panel izquierdo en Preparar para imprimir, con pestañas:
+
+1. **Rejilla** — tamaño, orientación, apoyo (L3).
+2. **Interior** — piezas disponibles, hueco, trabado, avisos (L4).
+3. **Cáscara** — grosor, tamaño de pieza, juntas (L5).
+4. **Colores** — paleta y pintado (L6).
+5. **Encaje** — ajuste medido, fuerza de agarre, imprimir tira de prueba (L2).
+6. **Salida** — lista, instrucciones, placas (L8).
+
+- Panel derecho: resumen (botones, cantidad de piezas, peso, tiempo estimado) y
+  botón para abrir el panel.
+- Visor: vista armada, vista explotada, ver capa por capa, ver solo interior o solo
+  cáscara, tocar una pieza para ver sus datos.
+- Se guarda en el proyecto `.pinocchio` como modificación del objeto.
+- Textos con `t()` y catálogo en inglés; atajos reasignables.
+
+### L8 — Salida
+- **Lista de piezas**: cuántas de cada tipo y color; las estándar separadas de las
+  propias. Exporta a CSV y PDF.
+- **Instrucciones de armado**: paso a paso por capas o por grupos, cada paso
+  muestra las piezas nuevas resaltadas. En la app (con flechas) y en PDF.
+- **Placas de impresión**: piezas acomodadas por color y por material, botones
+  arriba, con el número de pieza grabado por dentro donde quepa.
+- Elegir qué se imprime: todo, o solo la cáscara si los estándar se compran.
+- Envío directo al laminador; exportar STL/3MF por pieza o por placa.
+
+### L9 — Retocar piezas en Diseñar
+- «Abrir en Diseñar» sobre una pieza: los ladrillos estándar llegan como sólido con
+  medidas; las de cáscara, como malla con sus encajes como sólido encima.
+- Al volver, la pieza queda **fijada**: no se regenera aunque cambien los ajustes;
+  si deja de calzar con las vecinas, la app lo avisa.
+- Piezas propias del usuario: diseñar una pieza especial con la rejilla de botones
+  como guía y sumarla a la lista de piezas disponibles del interior.
+
+### L10 — Conector para IA
+- Herramientas: crear el modelo de ladrillos de un objeto, cambiar ajustes, pedir
+  la lista de piezas, las instrucciones y las placas, generar la tira de prueba.
+- Guía del conector actualizada.
+
+### L11 — Pruebas reales
+- Tira de prueba impresa en filamento y en resina; se guarda el ajuste.
+- Modelo chico (unos 12 botones de alto) completo: imprimir, armar, revisar agarre
+  y juntas. Mezclar con ladrillos comprados para confirmar compatibilidad.
+- Modelo con voladizos y con dos colores.
+
+## Orden sugerido
+
+L0 → L1 → L2 (ya deja algo útil: ladrillos sueltos que encajan) → L3 → L4 →
+L5 (la parte más difícil) → L7 → L8 → L6 → L9 → L10 → L11.
+
+## Riesgos
+
+- **Cáscara** (L5): agrupar el borde en piezas armables y bonitas es lo más
+  difícil; se parte con una versión simple (una pieza por columna de borde) y se
+  mejora después.
+- **Encaje en filamento a 8 mm**: está al límite; por eso existe el tamaño doble y
+  el encaje que perdona.
+- **Cantidad de piezas**: un modelo grande puede dar miles; la rejilla y el
+  trabado tienen que ser rápidos y el visor mostrar las piezas por instancias.
+- **Paredes finas** del modelo (orejas, alas) más delgadas que un botón: quedan
+  como una sola pieza de cáscara sin interior.
+
+## Avance
+
+- 2026-12-05: plan escrito.
+- 2026-12-05: L0 hecho (sin commitear): `libs/pinocchio/print3d/src/bricks/` con
+  `system.rs` (`BrickSystem`, tamaños estándar/doble/libre) y `types.rs` (lo que se
+  pasan las fases: `BrickGrid`, `BrickPiece`, `ShellPiece`, `BrickModel`, `BrickFit`).
+  6 pruebas pasan. Ejes: Y arriba; celda = botón × placa × botón.
+- Reparto: la librería de L1, L2 y L3 va primero (`parts.rs`, `strip.rs`,
+  `voxel.rs`); lo que se ve en la app de L1 (pestaña de la Biblioteca) y de L2
+  (ajuste «Encajes» en Poner a punto) entra junto con el panel (L7).
+- 2026-12-05: L1, L2 y L3 hechos en la librería (sin commitear): `parts.rs`
+  (`brick_mesh`, `brick_catalog`; solo malla, falta el sólido para Diseñar),
+  `strip.rs` (`fit_strip`, `solve_fit`), `voxel.rs` (`voxelize`, `fit_scale`,
+  `best_offset`, `grid_preview`, `seal_grid`). La tira y los ladrillos aplican la
+  holgura a las mismas dos medidas (pared interior y tubo).
+- 2026-12-05: L5 hecho en la librería (sin commitear): `shell.rs` con
+  `prepare_grid` (va antes de armar el interior), `plan_shell` (reparto rápido),
+  `build_shell` (forma de cada pieza) y `assembly_order`. Versión simple: franjas
+  de un ladrillo y baldosas de 4 botones corridas en franjas alternas; huecos
+  redondos para los botones. Falta: cortes que sigan aristas y colores, encaje
+  lateral para las piezas sueltas, y sumar a la tira de prueba el hueco redondo.

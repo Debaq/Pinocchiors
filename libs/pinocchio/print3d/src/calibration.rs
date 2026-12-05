@@ -17,13 +17,13 @@ use crate::capping::cap_triangles;
 use crate::error::{Print3dError, Result};
 use crate::planar_joints::weld_build;
 
-type P2 = [Real; 2];
+pub(crate) type P2 = [Real; 2];
 
 // ═══════════════════════════════════════════════════════════════════════════
 // GEOMETRÍA BÁSICA
 // ═══════════════════════════════════════════════════════════════════════════
 
-fn circle(center: P2, diameter: Real, segments: usize) -> Vec<P2> {
+pub(crate) fn circle(center: P2, diameter: Real, segments: usize) -> Vec<P2> {
     (0..segments)
         .map(|i| {
             let a = std::f64::consts::TAU * i as Real / segments as Real;
@@ -32,12 +32,12 @@ fn circle(center: P2, diameter: Real, segments: usize) -> Vec<P2> {
         .collect()
 }
 
-fn rect(x0: Real, y0: Real, x1: Real, y1: Real) -> Vec<P2> {
+pub(crate) fn rect(x0: Real, y0: Real, x1: Real, y1: Real) -> Vec<P2> {
     vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
 }
 
 /// Prisma cerrado entre `z0` y `z1` con la región `outer` (antihoraria) menos los `holes`
-fn extrude(outer: &[P2], holes: &[Vec<P2>], z0: Real, z1: Real) -> Result<Mesh> {
+pub(crate) fn extrude(outer: &[P2], holes: &[Vec<P2>], z0: Real, z1: Real) -> Result<Mesh> {
     let at = |p: &P2, z: Real| Vector3::new(p[0], p[1], z);
     let tol = 1e-9;
     let mut pos: Vec<Vector3> = Vec::new();
@@ -79,7 +79,7 @@ fn extrude(outer: &[P2], holes: &[Vec<P2>], z0: Real, z1: Real) -> Result<Mesh> 
 }
 
 /// Digito de siete segmentos en relieve: (caja x0, y0, x1, y1) por segmento encendido
-fn digit_boxes(d: u8, x: Real, y: Real, w: Real, h: Real, t: Real) -> Vec<[Real; 4]> {
+pub(crate) fn digit_boxes(d: u8, x: Real, y: Real, w: Real, h: Real, t: Real) -> Vec<[Real; 4]> {
     // a b c d e f g
     const SEGMENTS: [[bool; 7]; 10] = [
         [true, true, true, true, true, true, false],

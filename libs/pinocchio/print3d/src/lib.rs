@@ -37,6 +37,7 @@
 
 mod analysis;
 mod articulated;
+mod bricks;
 mod calibration;
 mod capping;
 mod config;
@@ -63,6 +64,7 @@ mod zones;
 
 pub use analysis::*;
 pub use articulated::*;
+pub use bricks::*;
 pub use calibration::*;
 pub use config::*;
 pub use cuts::*;
