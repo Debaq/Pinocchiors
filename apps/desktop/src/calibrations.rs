@@ -122,6 +122,8 @@ pub const KEYS: &[CalKey] = &[
     key("skew_xy", true, false, "skew"),
     key("fit_clearance", true, true, "clearance"),
     key("hole_comp", true, true, "block"),
+    // Ladrillos de encaje: holgura del hueco del botón que calzó en la tira de prueba (por impresora y filamento)
+    key("brick_stud_clearance", false, true, "brick_fit"),
     key("temperature", false, true, "temperature"),
     key("flow_ratio", false, true, "flow_fine"),
     key("pressure_advance", false, true, "pressure_advance"),

@@ -352,6 +352,8 @@ import type {
 import { defaultPrep, jointShapeConfig } from "./components/panels/PrintPrepPanel";
 import { prepPlateInput, prepPrinter } from "./components/panels/Print3DPanel";
 import type { ArticulatePanelProps } from "./components/panels/ArticulatePanel";
+import type { BricksPanelProps } from "./components/panels/BricksPanel";
+import { bricksProject, bricksView, restoreBricks } from "./lib/bricks";
 import { decodeRigMesh, gizmoPlacement, poseMatrices, turnFromGizmo, type RigView } from "./lib/articulatedPose";
 import { hingeTurnDeg, poseTurns, proposeJoints } from "./lib/articulatedProposals";
 import { applyJoints, bandOverlay, DEFAULT_MECHANISM, maxMechanismMm, measureBend, previewBand, straightenBand, suggestBand, type BandItem, type BandView, type V3 as BandV3 } from "./lib/articulated";
@@ -6329,6 +6331,7 @@ export const App: Component = () => {
   const fabProps = (): Print3DStepProps => ({
     onTune: () => setTuneOpen(true),
     articulate: meshLoaded() ? articulateProps() : undefined,
+    bricks: meshLoaded() ? bricksProps() : undefined,
     onAnalyze: handleAnalyzePrint3d,
     onScale: handleScaleForPrint,
     onUndoScale: handleUndoPrintScale,
@@ -6992,6 +6995,35 @@ export const App: Component = () => {
       setStatusMessage(notes ? `${summary} · ${notes}` : summary);
     });
   };
+  // ── Ladrillos (PLAN_LADRILLOS): el objeto como modelo armable ──
+  const bricksProps = (): BricksPanelProps => ({
+    confirm: confirmAction,
+    hasPieces: !!subdivideResult(),
+    resin: isResinId(printPrep().slicer?.printer),
+    onStatus: setStatusMessage,
+    onOpenTab: openPrintEditor,
+    // Las piezas nuevas reemplazan a las de Fabricar, como al aplicar articulaciones
+    applyPieces: (description, label, task) =>
+      undoable(async (done) => {
+        try {
+          const result = await busy(label, task);
+          if (!result) return false;
+          done(description);
+          setSubdivideResult(result);
+          setJointsReport(undefined);
+          setPlateResult(undefined);
+          setPlatePreview(undefined);
+          setArticApplied(false);
+          setArticTest(null);
+          return true;
+        } catch (e) {
+          setStatusMessage(tBackend(String(e)));
+          return false;
+        }
+      }),
+  });
+  /** La vista previa de ladrillos se ve solo con su pestaña abierta */
+  const bricksVisible = () => printEditorVisible() && printEditorTab() === "bricks" && !!bricksView();
   const articulateProps = (): ArticulatePanelProps => ({
     bands: bands(),
     selected: bandSelected(),
@@ -9274,6 +9306,7 @@ export const App: Component = () => {
         prep: printPrep(),
         skin: skinImage(),
         articulated: { bands: bands().map(({ bend: _, ...b }) => b), applied: articApplied(), links: articLinks(), inPlace: articInPlace() },
+        bricks: bricksProject(),
       },
       export: { includeRig: exportIncludeRig(), useRetopology: exportUseRetopology(), options: exportOptions() },
       animation: { clips: clips(), activeClipId: activeClipId(), frame: frame(), autoKey: autoKey(), interpolation: keyInterpolation() },
@@ -9402,6 +9435,7 @@ export const App: Component = () => {
     setArticApplied(ui.print3d?.articulated?.applied === true);
     setArticLinks(ui.print3d?.articulated?.links ?? []);
     setArticInPlace(ui.print3d?.articulated?.inPlace === true);
+    restoreBricks(ui.print3d?.bricks);
     if (ui.export) {
       setExportIncludeRig(ui.export.includeRig !== false);
       setExportUseRetopology(ui.export.useRetopology === true);
@@ -10495,7 +10529,7 @@ export const App: Component = () => {
               skinMask={skinMaskPainting() && !displayQuad() ? { mask: skinMask(), faces: skinZoneFaces()?.faces ?? [] } : undefined}
               onMaskPainted={(stroke) => void paintSkinMask(stroke)}
               compareMesh={compareRetopo() && pipeline.activeStep() === "remesh" ? quadMeshData() : undefined}
-              meshData={plateViewIndex() !== null && plateViewData() ? plateViewData() : piecesViewOn() && piecesViewData() ? piecesViewData() : skinPreviewOn() && skinPreviewData() ? skinPreviewData() : showsPreview() ? remeshPreviewData() : displayQuad() ? quadMeshData() : meshData()}
+              meshData={bricksVisible() ? bricksView() : plateViewIndex() !== null && plateViewData() ? plateViewData() : piecesViewOn() && piecesViewData() ? piecesViewData() : skinPreviewOn() && skinPreviewData() ? skinPreviewData() : showsPreview() ? remeshPreviewData() : displayQuad() ? quadMeshData() : meshData()}
               sceneMaterials={viewerMaterials()}
               lights={lights()}
               onLightsChanged={setLights}

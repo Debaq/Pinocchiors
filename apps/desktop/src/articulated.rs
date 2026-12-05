@@ -404,6 +404,14 @@ pub struct ArticulatedRig {
     checker: Option<p3d::PoseChecker>,
 }
 
+impl ArticulatedRig {
+    /// Sin articulaciones: solo cómo apoyar cada pieza (Z arriba, mm) al ponerlas en placas
+    /// (la usan los ladrillos para imprimir con los botones hacia arriba)
+    pub(crate) fn only_ups(pieces: &[p3d::LabeledPiece], ups: Vec<Option<[f64; 3]>>) -> Self {
+        Self { joints: Vec::new(), owner: vec![None; pieces.len()], sizes: pieces.iter().map(|p| p.mesh.num_vertices()).collect(), ups, checker: None }
+    }
+}
+
 /// El árbol como se guarda en el proyecto (los sólidos para choques se rehacen)
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]

@@ -5,6 +5,7 @@ import { fmtNumber, t, tx } from "../../lib/i18n";
 import { CalibrationWizard, type CalibrationApply } from "../layout/CalibrationWizard";
 import { SkinPanel, type SkinPanelProps } from "./SkinPanel";
 import { ArticulatePanel, type ArticulatePanelProps } from "./ArticulatePanel";
+import { BricksPanel, type BricksPanelProps } from "./BricksPanel";
 import { MachinePanel } from "./MachinePanel";
 import { defaultSlicer } from "./SlicerSection";
 import { PrinterPicture } from "./PrinterSection";
@@ -81,7 +82,7 @@ export interface PieceInfo {
 }
 
 /** Pestañas del panel izquierdo de Fabricar: preparar el modelo e imprimir (laminar, ver, enviar) */
-export type FabTab = "printer" | "review" | "size" | "pieces" | "joints" | "articulate" | "infill" | "plates" | "skin" | "slice" | "preview" | "send";
+export type FabTab = "printer" | "review" | "size" | "pieces" | "joints" | "articulate" | "bricks" | "infill" | "plates" | "skin" | "slice" | "preview" | "send";
 
 /** Las de imprimir (el laminador) */
 export const PRINT_TABS: { id: FabTab; label: string; icon: Component<{ size?: number }> }[] = [
@@ -98,6 +99,7 @@ export const FAB_TABS: { id: FabTab; label: string; icon: Component<{ size?: num
   { id: "pieces", label: "Piezas", icon: Icons.Scissors },
   { id: "joints", label: "Uniones", icon: Icons.Paperclip },
   { id: "articulate", label: "Articular", icon: Icons.Bone },
+  { id: "bricks", label: "Ladrillos", icon: Icons.CubeFocus },
   { id: "infill", label: "Relleno", icon: Icons.Cube },
   { id: "plates", label: "Placas", icon: Icons.GridFour },
   { id: "skin", label: "Pieles", icon: Icons.PaintBrush },
@@ -134,6 +136,8 @@ export interface Print3DPanelProps {
   skin?: SkinPanelProps;
   /** Articulaciones: franjas donde van (PLAN_ARTICULADOS) */
   articulate?: ArticulatePanelProps;
+  /** Ladrillos: el objeto como modelo armable (PLAN_LADRILLOS) */
+  bricks?: BricksPanelProps;
   /** Ver las piezas separadas y de colores en el visor */
   piecesView?: { on: boolean; explode: number; busy?: boolean; onToggle: () => void; onExplode: (v: number) => void };
   prep?: PrepSettings;
@@ -336,6 +340,11 @@ export const Print3DPanel: Component<Print3DPanelProps> = (props) => {
       <Match when={props.tab === "articulate"}>
         <Show when={props.articulate} fallback={<p class="text-[11px] text-text-dim">{t("Carga un modelo para ponerle articulaciones.")}</p>}>
           {(articulate) => <ArticulatePanel {...articulate()} />}
+        </Show>
+      </Match>
+      <Match when={props.tab === "bricks"}>
+        <Show when={props.bricks} fallback={<p class="text-[11px] text-text-dim">{t("Carga un modelo para armarlo con ladrillos.")}</p>}>
+          {(bricks) => <BricksPanel {...bricks()} />}
         </Show>
       </Match>
       <Match when={props.tab === "printer"}>

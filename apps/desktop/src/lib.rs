@@ -22,6 +22,7 @@ pub mod placement;
 pub mod print_all;
 pub mod print_prep;
 pub mod articulated;
+pub mod bricks;
 pub mod print_skin;
 pub mod creality;
 pub mod printer_control;
@@ -272,6 +273,17 @@ pub fn run() {
             commands::undo_print_scale,
             commands::subdivide_mesh,
             commands::export_print3d_piece,
+            bricks::bricks_fit_scale,
+            bricks::bricks_best_offset,
+            bricks::bricks_plan,
+            bricks::bricks_view,
+            bricks::bricks_build,
+            bricks::bricks_parts,
+            bricks::bricks_parts_csv,
+            bricks::bricks_steps,
+            bricks::bricks_plates,
+            bricks::bricks_fit_strip,
+            bricks::bricks_solve_fit,
             articulated::articulated_suggest_band,
             articulated::articulated_preview_band,
             articulated::articulated_straighten_band,
