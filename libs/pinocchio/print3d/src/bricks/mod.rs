@@ -13,6 +13,7 @@
 //! - [`shell`]: la cáscara de piezas a medida.
 //! - [`colors`]: el color de cada pieza.
 //! - [`output`]: lista de piezas, pasos de armado y placas de impresión.
+//! - [`pipeline`]: el camino completo, de la malla al modelo armado.
 //!
 //! Ejes: los del resto de la librería, **Y hacia arriba**. Una celda de la rejilla
 //! mide un botón en X, una placa en Y y un botón en Z.
@@ -21,6 +22,7 @@ mod colors;
 mod layout;
 mod output;
 mod parts;
+mod pipeline;
 mod shell;
 mod strip;
 mod system;
@@ -35,6 +37,7 @@ pub use layout::*;
 pub use output::*;
 #[allow(unused_imports)]
 pub use parts::*;
+pub use pipeline::*;
 #[allow(unused_imports)]
 pub use shell::*;
 #[allow(unused_imports)]

@@ -211,5 +211,18 @@ L5 (la parte más difícil) → L7 → L8 → L6 → L9 → L10 → L11.
   `prepare_grid` (va antes de armar el interior), `plan_shell` (reparto rápido),
   `build_shell` (forma de cada pieza) y `assembly_order`. Versión simple: franjas
   de un ladrillo y baldosas de 4 botones corridas en franjas alternas; huecos
-  redondos para los botones. Falta: cortes que sigan aristas y colores, encaje
+  redondos para los botones. Falta: cortes que sigan aristas, encaje
   lateral para las piezas sueltas, y sumar a la tira de prueba el hueco redondo.
+- 2026-12-05: L6 y L8 hechos en la librería: `colors.rs` (paleta, color por celda
+  y por pieza, pintado a mano, uso por color) y `output.rs` (`parts_list`,
+  `parts_csv`, `build_steps`, `print_plates`). La cáscara corta por el límite de
+  color (`plan_shell_colored`). Falta grabar el número en cada pieza.
+- 2026-12-05: L4 hecho en la librería (sin commitear): `layout.rs`
+  (`layout_interior`, `piece_links`, `build_order`): cursos de 3 placas, llenado
+  goloso con dirección alternada, fusión y reparación local. Esfera de 150 000
+  celdas en ~3 s, sin grupos sueltos. Falta: vigas en el modo hueco y proponer
+  refuerzos (los agarres débiles solo se informan).
+- 2026-12-05: `pipeline.rs` (sin commitear): `BrickJob` (lo que se guarda),
+  `plan_bricks` (rápido, vista previa) y `build_bricks` (forma de la cáscara).
+  Prueba de punta a punta con una esfera de dos colores. 57 pruebas pasan en total.
+- Commit `0cdd9e6`: todo lo anterior menos `layout.rs` y `pipeline.rs`.
