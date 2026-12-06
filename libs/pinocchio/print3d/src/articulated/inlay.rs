@@ -113,7 +113,24 @@ fn largest(m: &Manifold) -> Option<Manifold> {
 }
 
 /// Separa la pieza encajada y deja el rebaje en el cuerpo. `clearance`: holgura a los lados
+///
+/// La pieza tiene que salir de una sola parte y maciza donde van los pernos. Una oreja es una
+/// lámina separada de la cabeza: con poco rebaje quedaría la lámina suelta de su base, así que el
+/// rebaje se va haciendo más hondo (hasta 12 mm más) hasta que la pieza sale entera.
 pub fn inlay_cut(mesh: &Mesh, inlay: &Inlay, clearance: Real) -> Result<InlayCut, MechanismError> {
+    let mut last = None;
+    for extra in 0..=8 {
+        let mut deeper = inlay.clone();
+        deeper.depth = inlay.depth.max(0.0) + 1.5 * extra as Real;
+        match inlay_cut_at(mesh, &deeper, clearance) {
+            Ok(cut) => return Ok(cut),
+            Err(e) => last = Some(e),
+        }
+    }
+    Err(last.unwrap_or(MechanismError::Boolean { message: "la pieza encajada no se pudo armar".into() }))
+}
+
+fn inlay_cut_at(mesh: &Mesh, inlay: &Inlay, clearance: Real) -> Result<InlayCut, MechanismError> {
     let fail = |m: &str| MechanismError::Boolean { message: m.to_string() };
     let w = Vector3::new(inlay.outward[0], inlay.outward[1], inlay.outward[2]).try_normalize().ok_or_else(|| fail("la pieza encajada no tiene dirección"))?;
     let (u, v) = plane_basis(w);
@@ -135,7 +152,10 @@ pub fn inlay_cut(mesh: &Mesh, inlay: &Inlay, clearance: Real) -> Result<InlayCut
 
     let solid = to_manifold(mesh)?;
     let whole = check(solid.intersection(&prism(&poly, o, u, v, w, floor, reach)))?;
-    let mut piece = largest(&whole).ok_or_else(|| fail("ahí no hay nada del modelo para la pieza encajada"))?;
+    if whole.volume().abs() < 1.0 {
+        return Err(fail("ahí no hay nada del modelo para la pieza encajada"));
+    }
+    let mut piece = whole;
     let hole = prism(&grow(&poly, clearance.max(0.0)), o, u, v, w, floor, reach);
     let mut body = check(solid.difference(&hole))?;
 
@@ -203,9 +223,12 @@ pub fn inlay_cut(mesh: &Mesh, inlay: &Inlay, clearance: Real) -> Result<InlayCut
         }
     }
     let body = largest(&body).ok_or_else(|| fail("la pieza encajada se llevó todo el cuerpo"))?;
+    // De una sola parte: las astillas se botan, pero si queda algo grande suelto no sirve
+    let total = piece.volume().abs();
+    let piece = largest(&piece).ok_or_else(|| fail("la pieza encajada quedó vacía"))?;
     let volume = piece.volume().abs();
-    if volume < 1.0 {
-        return Err(fail("la pieza encajada quedó vacía"));
+    if volume < 0.97 * total {
+        return Err(fail("la pieza encajada queda en partes sueltas: hazla más honda"));
     }
     Ok(InlayCut { body: from_manifold(&body), piece: from_manifold(&piece), volume })
 }
@@ -236,6 +259,21 @@ mod tests {
         let pegged = inlay_cut(&block, &Inlay { outline, outward: [0.0, 0.0, 1.0], depth: 4.0, peg: 3.0 }, 0.2).unwrap();
         assert!(pegged.volume > plain.volume + 20.0, "pernos {}", pegged.volume);
         assert!(crate::compute_volume(&pegged.body).abs() < body - 20.0);
+    }
+
+    #[test]
+    fn a_flap_standing_off_the_body_gets_a_deeper_pocket() {
+        // Un bloque y, encima, una lámina unida solo por un pie angosto (como una oreja)
+        let block = to_manifold(&cube([0.0; 3], [40.0, 40.0, 20.0])).unwrap();
+        let foot = to_manifold(&cube([18.0, 18.0, 19.0], [22.0, 22.0, 24.0])).unwrap();
+        let flap = to_manifold(&cube([10.0, 10.0, 23.0], [30.0, 30.0, 26.0])).unwrap();
+        let model = from_manifold(&block.union(&foot).union(&flap));
+        let outline = vec![[8.0, 8.0, 20.0], [32.0, 8.0, 20.0], [32.0, 32.0, 20.0], [8.0, 32.0, 20.0]];
+        // Con 0 mm de rebaje los pernos nacerían del aire bajo la lámina: tiene que ir más hondo
+        let cut = inlay_cut(&model, &Inlay { outline, outward: [0.0, 0.0, 1.0], depth: 0.0, peg: 4.0 }, 0.2).unwrap();
+        let m = to_manifold(&cut.piece).unwrap();
+        assert_eq!(m.decompose().len(), 1, "la pieza sale entera");
+        assert!(cut.volume > 20.0 * 20.0 * 3.0 + 24.0 * 24.0 * 1.0, "lleva base: {}", cut.volume);
     }
 
     #[test]
