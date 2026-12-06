@@ -366,6 +366,13 @@ L5 (la parte más difícil) → L7 → L8 → L6 → L9 → L10 → L11.
   en varios anchos sin repartir (7 tamaños del elefante en 11 s), con piezas estimadas y
   parecido al modelo, y recomienda el más chico que ya se parece (≥ 85 % y sin engrosar
   partes finas).
+- 2026-12-06 (B6, primera parte, en código): instructivo de armado en PDF
+  (`booklet.rs`, comando `bricks_booklet`, herramienta `print_bricks_booklet`, botón
+  «Guardar instructivo (PDF)»): portada, lista de piezas con dibujo y un paso por
+  página con las piezas nuevas a color sobre lo ya armado. Elefante de 611 piezas:
+  80 páginas, 6 MB. Las piezas escondidas toman el color que más se ve (no suman un
+  color a la compra). Falta de B6: nombres de piezas traducidos en el PDF, dibujo real
+  de la pendiente, lista en formato de tiendas, renders de catálogo.
 
 ## Pendiente
 

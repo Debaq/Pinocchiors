@@ -15,7 +15,7 @@ use crate::calibrations::CalTarget;
 use crate::mcp::schema::{array, boolean, integer, number_in, object, one_of, string, Prop};
 use pinocchio_print3d::{BrickFit, BrickJob, BrickSystem};
 
-pub const TOOLS: &[Tool] = &[SIZES, PLAN, BUILD, PARTS, PARTS_CSV, STEPS, PLATES, FIT_STRIP, FIT_SAVE, PIECE_OPEN, PIECE_RETURN, PIECE_RELEASE];
+pub const TOOLS: &[Tool] = &[SIZES, PLAN, BUILD, PARTS, PARTS_CSV, STEPS, BOOKLET, PLATES, FIT_STRIP, FIT_SAVE, PIECE_OPEN, PIECE_RETURN, PIECE_RELEASE];
 
 const PLAN_FIRST: &str = "run `print_bricks_plan` first (it splits the active model into bricks)";
 
@@ -405,6 +405,35 @@ fn parts_csv(ctx: &Ctx, args: &Value) -> Result<Output, Fail> {
     let path = output_path(args)?;
     let n = ctx.call("bricks_parts_csv", json!({ "path": path.to_string_lossy() })).map_err(|e| e.hint(PLAN_FIRST))?;
     Ok(Output::new(format!("Wrote {} lines to {}.", n, path.display()), json!({ "path": path.to_string_lossy(), "lines": n })))
+}
+
+const BOOKLET: Tool = Tool {
+    name: "print_bricks_booklet",
+    title: "Save the building instructions as PDF",
+    description: "After `print_bricks_plan`: writes the building instructions like those of a boxed set: cover with the \
+finished model, the parts list with a drawing of each piece and how many, and one page per step with the new pieces \
+in full colour over the model so far. `max_pieces` is the new pieces per step (default: whatever keeps it near 60 \
+pages). Will not replace a file without `overwrite: true`. Example: {\"path\": \"/home/me/print/elephant.pdf\", \
+\"title\": \"Elephant\"}.",
+    input: || {
+        object(&[
+            ("path", string("Absolute path of the .pdf file"), true),
+            ("title", string("Title on the cover"), false),
+            ("max_pieces", integer("New pieces per step", 1), false),
+            ("overwrite", boolean("Replace the file if it exists (default false)"), false),
+        ])
+    },
+    effect: Effect::Write,
+    run: booklet,
+};
+
+fn booklet(ctx: &Ctx, args: &Value) -> Result<Output, Fail> {
+    let path = output_path(args)?;
+    let text = json!({ "title": args["title"].as_str().unwrap_or("Brick model"), "step": "Step", "parts": "Parts", "pieces": "pieces", "custom": "custom" });
+    let n = ctx
+        .call("bricks_booklet", json!({ "path": path.to_string_lossy(), "text": text, "maxPieces": args.get("max_pieces").cloned().unwrap_or(Value::Null) }))
+        .map_err(|e| e.hint(PLAN_FIRST))?;
+    Ok(Output::new(format!("Wrote {} pages to {}.", n, path.display()), json!({ "path": path.to_string_lossy(), "pages": n })))
 }
 
 // ─── Pasos ──────────────────────────────────────────────────────────────────

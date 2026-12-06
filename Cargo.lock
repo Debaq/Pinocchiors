@@ -5002,6 +5002,7 @@ dependencies = [
  "image",
  "nalgebra",
  "orizon3d-core",
+ "pdf-writer",
  "pinocchio-attachment",
  "pinocchio-collab",
  "pinocchio-core",

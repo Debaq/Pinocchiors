@@ -1139,7 +1139,8 @@ fn model_for_lists(st: &BricksState) -> BrickModel {
         .map(|d| p3d::ShellPiece { id: d.id, cells: d.cells.iter().chain(&d.slivers).copied().collect(), mesh: Mesh::new(), color: None, locked: false })
         .collect();
     let mut model = BrickModel { grid: st.planned.grid.clone(), interior: st.planned.interior.clone(), shell };
-    if !st.job.palette.colors.is_empty() {
+    // en el modo de bloques las piezas ya traen su color del reparto
+    if !st.job.palette.colors.is_empty() && st.job.mode == p3d::BrickMode::Exact {
         p3d::apply_colors_with(&mut model, &st.planned.piece_colors, &st.job.palette, st.job.interior_color, &st.job.overrides);
     }
     model
@@ -1187,6 +1188,66 @@ pub(crate) fn bricks_parts_csv_impl(state: &AppState, path: String) -> Result<us
         std::fs::write(&path, csv).map_err(|e| format!("Error guardando la lista: {e}"))?;
         Ok(n)
     }
+}
+
+/// Guarda el instructivo de armado en PDF: portada, lista de piezas y un paso por página.
+/// `max_pieces` son las piezas nuevas por paso (sin dar: las que dejen el cuadernillo en unas 60 páginas)
+#[tauri::command]
+pub async fn bricks_booklet(app: AppHandle, path: String, text: Option<p3d::BookletText>, max_pieces: Option<usize>) -> Result<usize, String> {
+    in_background(app, move |state| bricks_booklet_impl(state, path, text, max_pieces)).await
+}
+
+/// Lo mismo que el comando, para el conector con IA. Devuelve las páginas escritas
+pub(crate) fn bricks_booklet_impl(state: &AppState, path: String, text: Option<p3d::BookletText>, max_pieces: Option<usize>) -> Result<usize, String> {
+    let cfg = p3d::BookletConfig { text: text.unwrap_or_default(), ..Default::default() };
+    let pages = with_state(state, |st| {
+        let model = model_for_lists(st);
+        let total = model.interior.len() + model.shell.len();
+        let per = max_pieces.filter(|&n| n > 0).unwrap_or_else(|| total.div_ceil(60).max(6));
+        let steps = p3d::build_steps(&model, &st.planned.order, &p3d::StepConfig { max_pieces: per });
+        Ok(p3d::booklet_pages(&model, &steps, &cfg))
+    })?;
+    let pdf = svg_pages_to_pdf(&pages, cfg.page)?;
+    std::fs::write(&path, pdf).map_err(|e| format!("Error guardando el instructivo: {e}"))?;
+    Ok(pages.len())
+}
+
+/// Varias páginas SVG (todas de `page` mm) a un solo PDF
+fn svg_pages_to_pdf(pages: &[String], page: [f64; 2]) -> Result<Vec<u8>, String> {
+    use pdf_writer::{Content, Finish, Name, Pdf, Rect, Ref};
+    use svg2pdf::usvg;
+    let mut opt = usvg::Options::default();
+    opt.fontdb_mut().load_system_fonts();
+    let (w, h) = ((page[0] * 72.0 / 25.4) as f32, (page[1] * 72.0 / 25.4) as f32);
+    let mut alloc = Ref::new(1);
+    let (catalog, tree_id) = (alloc.bump(), alloc.bump());
+    let mut pdf = Pdf::new();
+    let mut kids = Vec::with_capacity(pages.len());
+    let name = Name(b"S1");
+    for svg in pages {
+        let tree = usvg::Tree::from_str(svg, &opt).map_err(|e| format!("Página inválida: {e}"))?;
+        let (chunk, svg_id) = svg2pdf::to_chunk(&tree, svg2pdf::ConversionOptions::default()).map_err(|e| format!("No se pudo armar el PDF: {e:?}"))?;
+        let mut map = HashMap::new();
+        let chunk = chunk.renumber(|old| *map.entry(old).or_insert_with(|| alloc.bump()));
+        let svg_id = *map.get(&svg_id).ok_or("No se pudo armar el PDF")?;
+        let (page_id, content_id) = (alloc.bump(), alloc.bump());
+        let mut pg = pdf.page(page_id);
+        pg.media_box(Rect::new(0.0, 0.0, w, h));
+        pg.parent(tree_id);
+        pg.contents(content_id);
+        let mut res = pg.resources();
+        res.x_objects().pair(name, svg_id);
+        res.finish();
+        pg.finish();
+        let mut content = Content::new();
+        content.transform([w, 0.0, 0.0, h, 0.0, 0.0]).x_object(name);
+        pdf.stream(content_id, &content.finish());
+        pdf.extend(&chunk);
+        kids.push(page_id);
+    }
+    pdf.catalog(catalog).pages(tree_id);
+    pdf.pages(tree_id).kids(kids.iter().copied()).count(kids.len() as i32);
+    Ok(pdf.finish())
 }
 
 #[derive(Debug, Clone, Serialize)]

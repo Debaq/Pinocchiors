@@ -230,12 +230,18 @@ fn plan_blocks(mesh: &Mesh, surface: Option<&SurfaceColors>, job: &BrickJob) -> 
     }
     if !job.palette.colors.is_empty() {
         let rgb = |i: usize| job.palette.colors.get(i).map(|c| c.rgb);
+        // Las piezas escondidas van del color que más se ve: así no se suma un color más a la lista de compra
+        let mut seen_count: HashMap<usize, usize> = HashMap::new();
+        for &i in cell_colors.values() {
+            *seen_count.entry(i).or_default() += 1;
+        }
+        let hidden = seen_count.into_iter().max_by_key(|&(i, n)| (n, std::cmp::Reverse(i))).and_then(|(i, _)| rgb(i)).unwrap_or(job.interior_color);
         for p in &mut interior {
             if let Some(c) = job.overrides.pieces.get(&p.id).and_then(|&i| rgb(i)) {
                 p.color = Some(c);
             } else if !(p.locked && p.color.is_some()) {
                 let seen = p.cells().find_map(|c| cell_colors.get(&c).copied());
-                p.color = Some(seen.and_then(rgb).unwrap_or(job.interior_color));
+                p.color = Some(seen.and_then(rgb).unwrap_or(hidden));
             }
         }
     }
@@ -449,7 +455,8 @@ mod tests {
             assert!(cs.len() <= 1, "la pieza {} junta {} colores", p.id, cs.len());
             seen.insert(p.color.unwrap());
         }
-        assert!(seen.len() >= 3, "dos colores a la vista y el del interior");
+        // las escondidas toman el color que más se ve: no se suma un tercero
+        assert_eq!(seen.len(), 2, "solo los dos colores a la vista");
         let q = blocks_quality(&mesh, &planned);
         assert_eq!(q.loose_groups, 0);
         assert!((0.9..1.1).contains(&q.volume_ratio), "volumen {}", q.volume_ratio);

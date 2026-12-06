@@ -371,6 +371,10 @@ export const brickSizes = (job: BrickJob, widths?: number[]) => invoke<SizeOptio
 export const planBricks = (job: BrickJob, scale: number) => invoke<PlanSummary>("bricks_plan", { job, scale });
 export const buildBricks = () => invoke<BuildResult>("bricks_build");
 export const partsList = () => invoke<PartsView>("bricks_parts");
+/** Guarda el instructivo de armado en PDF; devuelve las páginas */
+export const saveBooklet = (path: string, text: { title: string; step: string; parts: string; pieces: string; custom: string }) =>
+  invoke<number>("bricks_booklet", { path, text, maxPieces: null });
+
 export const partsCsv = (path: string) => invoke<number>("bricks_parts_csv", { path });
 export const buildSteps = (maxPieces: number) => invoke<StepView[]>("bricks_steps", { maxPieces });
 export const makePlates = (includeStandard: boolean, byColor = false) => invoke<PieceList>("bricks_plates", { includeStandard, byColor });

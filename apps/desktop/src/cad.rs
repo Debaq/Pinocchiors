@@ -5411,6 +5411,7 @@ pub mod bridge {
             "bricks_release_piece" => ok(crate::bricks::bricks_release_piece_impl(state, arg(args, "id")?)?),
             "bricks_plates" => ok(crate::bricks::bricks_plates_impl(state, arg(args, "includeStandard")?)?),
             "bricks_parts" => ok(crate::bricks::bricks_parts_impl(state)?),
+            "bricks_booklet" => ok(crate::bricks::bricks_booklet_impl(state, arg(args, "path")?, arg(args, "text")?, arg(args, "maxPieces")?)?),
             "bricks_parts_csv" => ok(crate::bricks::bricks_parts_csv_impl(state, arg(args, "path")?)?),
             "bricks_steps" => ok(crate::bricks::bricks_steps_impl(state, arg(args, "maxPieces")?)?),
             "bricks_fit_strip" => ok(crate::bricks::bricks_fit_strip_impl(state, arg(args, "system")?, arg(args, "resin")?, arg(args, "add")?, arg(args, "contour")?)?),

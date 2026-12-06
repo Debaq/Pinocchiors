@@ -37,6 +37,7 @@ import {
   bricksPicked,
   setBricksPicked,
   partsCsv,
+  saveBooklet,
   partsList,
   planBricks,
   returnPiece,
@@ -970,6 +971,13 @@ export const BricksPanel: Component<BricksPanelProps> = (props) => {
       const n = await partsCsv(path);
       props.onStatus(t("Lista guardada: {n} líneas", { n }));
     });
+  const exportBooklet = () =>
+    guard(async () => {
+      const path = await save({ defaultPath: "instructivo.pdf", filters: [{ name: "PDF", extensions: ["pdf"] }] });
+      if (!path) return;
+      const n = await saveBooklet(path, { title: t("Modelo de ladrillos"), step: t("Paso"), parts: t("Piezas"), pieces: t("piezas"), custom: t("a medida") });
+      props.onStatus(t("Instructivo guardado: {n} páginas", { n }));
+    });
   const goStep = (index: number, list: StepView[] | undefined = steps()) => {
     if (!list || list.length === 0) return;
     const i = Math.min(list.length - 1, Math.max(0, index));
@@ -1131,6 +1139,9 @@ export const BricksPanel: Component<BricksPanelProps> = (props) => {
             {t("Exportar CSV")}
           </Button>
         </div>
+        <Button size="sm" fullWidth variant="default" disabled={!summary() || busy() !== undefined} onClick={() => void exportBooklet()} hint={t("Cuadernillo como el de un set: portada, lista de piezas con dibujo y un paso por página")}>
+          {t("Guardar instructivo (PDF)")}
+        </Button>
         <Show when={parts()}>
           {(p) => (
             <div class="space-y-1">

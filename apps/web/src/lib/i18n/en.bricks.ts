@@ -328,4 +328,12 @@ export const en_bricks: Record<string, string> = {
   "Unas {n} piezas · se parece {p} %": "About {n} pieces · {p}% alike",
   "engrosa partes finas": "thickens thin parts",
   "Largo × alto. El recomendado es el más chico que ya se parece bien al modelo.": "Length × height. The recommended one is the smallest that already looks like the model.",
+  "Modelo de ladrillos": "Brick model",
+  "Paso": "Step",
+  "Piezas": "Parts",
+  "piezas": "pieces",
+  "a medida": "custom",
+  "Instructivo guardado: {n} páginas": "Instructions saved: {n} pages",
+  "Cuadernillo como el de un set: portada, lista de piezas con dibujo y un paso por página": "A booklet like a boxed set's: cover, parts list with drawings and one step per page",
+  "Guardar instructivo (PDF)": "Save instructions (PDF)",
 };
