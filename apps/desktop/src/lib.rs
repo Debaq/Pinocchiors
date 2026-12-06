@@ -287,6 +287,8 @@ pub fn run() {
             bricks::bricks_fit_strip,
             bricks::bricks_solve_fit,
             bricks::bricks_solve_fit_round,
+            bricks::bricks_solve_contour,
+            bricks::bricks_fit_check,
             bricks::bricks_open_piece,
             bricks::bricks_return_piece,
             articulated::articulated_suggest_band,

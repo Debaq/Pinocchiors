@@ -3,7 +3,9 @@
 //! Son dos piezas que se imprimen sin soportes y se prueban una contra otra:
 //!
 //! - **Tira de botones** (`tira_botones`): una placa con una fila de posiciones; en cada una,
-//!   2×2 botones del diámetro nominal. Los botones no cambian: son la referencia.
+//!   2×2 botones del diámetro nominal (menos `2 · base.contour_comp`, igual que en un ladrillo).
+//!   Los botones no cambian de una posición a otra: son la referencia. Se miden con el calibre
+//!   para saber cuánto engorda la impresora los contornos ([`solve_contour`]).
 //! - **Tira de huecos** (`tira_huecos`): una placa con una fila de posiciones; en cada una un
 //!   hueco cuadrado ciego, abierto hacia arriba, con un poste central. Es el negativo de lo que
 //!   hay bajo un ladrillo de 2×2: las paredes tocan los botones por fuera y el poste (el tubo)
@@ -117,6 +119,22 @@ pub fn solve_fit_round(cfg: &FitStrip, fit: &BrickFit, chosen: usize) -> Result<
     Ok(BrickFit { round_extra: cfg.clearances[chosen - 1] - fit.socket_extra(), ..*fit })
 }
 
+/// Cuánto engorda la impresora los contornos, por lado, a partir del diámetro de un botón de la
+/// tira medido con el calibre (`printed_with` = el `contour_comp` con que se imprimió esa tira)
+///
+/// El botón se modeló de `nominal − 2 · printed_with`; si mide `measured`, la impresora suma
+/// `(measured − modelado) / 2` por lado, y eso es lo que hay que descontar para que salga del
+/// diámetro nominal (el de los ladrillos comprados). Se redondea a 5 micras y se limita a un
+/// rango razonable (de −0,08 a +0,30 mm); una medida a más de 0,6 mm del nominal es un error.
+pub fn solve_contour(system: &BrickSystem, measured: Real, printed_with: Real) -> Result<Real> {
+    if !measured.is_finite() || (measured - system.stud_diameter).abs() > 0.6 * system.factor().max(1.0) {
+        return Err(Print3dError::InvalidConfig(format!("un botón mide cerca de {:.2} mm: revisa la medida", system.stud_diameter)));
+    }
+    let modeled = system.stud_diameter - 2.0 * printed_with;
+    let comp = (measured - modeled) * 0.5;
+    Ok(((comp * 200.0).round() / 200.0).clamp(-0.08, 0.30))
+}
+
 /// Las piezas de la tira, en coordenadas de impresión (Z hacia arriba): `tira_huecos` con sus
 /// números (`numero_huecos_*`) y, delante en −Y, `tira_botones` con los suyos (`numero_botones_*`).
 /// Con `round`, detrás en +Y, `tira_redondos` con `bloque_redondos_i` y `numero_redondos_i_k`
@@ -162,14 +180,15 @@ pub fn fit_strip(cfg: &FitStrip) -> Result<Vec<(String, Mesh)>> {
         let wall = rect(cx - half - s.wall, cy - half - s.wall, cx + half + s.wall, cy + half + s.wall);
         let hole = rect(cx - half, cy - half, cx + half, cy + half);
         holes_parts.push((format!("pared_{}", i + 1), extrude(&wall, &[hole], floor - overlap, floor + depth)?));
-        let post_d = s.tube_outer - c;
+        // Igual que el tubo de un ladrillo: se achica lo que engordan los contornos
+        let post_d = s.tube_outer - c - 2.0 * cfg.base.contour_comp;
         holes_parts.push((format!("poste_{}", i + 1), extrude(&circle([cx, cy], post_d, 64), &[], floor - overlap, floor + depth)?));
 
         // Posición de botones: 2×2 en el mismo lugar relativo
         let cys = y_studs + band + slot * 0.5;
         for (k, (dx, dy)) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)].into_iter().enumerate() {
             let center = [cx + dx * s.pitch * 0.5, cys + dy * s.pitch * 0.5];
-            studs_parts.push((format!("boton_{}_{}", i + 1, k + 1), extrude(&circle(center, s.stud_diameter, 64), &[], floor - overlap, floor + s.stud_height)?));
+            studs_parts.push((format!("boton_{}_{}", i + 1, k + 1), extrude(&circle(center, cfg.base.stud_diameter(s), 64), &[], floor - overlap, floor + s.stud_height)?));
         }
 
         // Números en relieve en la franja delantera de cada placa
@@ -257,6 +276,24 @@ mod tests {
             b.max.x() - b.min.x()
         };
         assert!(wall(0.20) > wall(-0.10) + 0.29);
+    }
+
+    #[test]
+    fn contour_from_a_measured_stud() {
+        let s = BrickSystem::standard();
+        // sale 0,12 más gordo: 0,06 por lado
+        assert!((solve_contour(&s, 4.92, 0.0).unwrap() - 0.06).abs() < 1e-9);
+        // tira ya compensada 0,06 y sale justo: se queda en 0,06
+        assert!((solve_contour(&s, 4.80, 0.06).unwrap() - 0.06).abs() < 1e-9);
+        assert!(solve_contour(&s, 6.0, 0.0).is_err());
+        // la tira compensada lleva botones y poste más finos
+        let vol = |cc: Real| {
+            let mut cfg = FitStrip::range(s, 0.0, 0.05, 1);
+            cfg.base.contour_comp = cc;
+            let parts = fit_strip(&cfg).unwrap();
+            (part(&parts, "boton_1_1").volume(), part(&parts, "poste_1").volume())
+        };
+        assert!(vol(0.06).0 < vol(0.0).0 && vol(0.06).1 < vol(0.0).1);
     }
 
     #[test]

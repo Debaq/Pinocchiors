@@ -1138,8 +1138,10 @@ pub(crate) fn bricks_steps_impl(state: &AppState, max_pieces: usize) -> Result<V
 // ENCAJE: TIRA DE PRUEBA
 // ═══════════════════════════════════════════════════════════════════════════
 
-fn strip_config(system: BrickSystem, resin: bool) -> p3d::FitStrip {
-    if resin { p3d::FitStrip::resin(system) } else { p3d::FitStrip::range(system, -0.10, 0.05, 7) }
+pub(crate) fn strip_config(system: BrickSystem, resin: bool, contour: f64) -> p3d::FitStrip {
+    let mut cfg = if resin { p3d::FitStrip::resin(system) } else { p3d::FitStrip::range(system, -0.10, 0.05, 7) };
+    cfg.base.contour_comp = if contour.is_finite() { contour.clamp(-0.08, 0.30) } else { 0.0 };
+    cfg
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1152,14 +1154,15 @@ pub struct StripView {
 
 /// La tabla de posiciones de la tira de prueba y, con `add`, la tira como piezas de Fabricar
 #[tauri::command]
-pub async fn bricks_fit_strip(app: AppHandle, system: BrickSystem, resin: bool, add: bool) -> Result<StripView, String> {
-    in_background(app, move |state| bricks_fit_strip_impl(state, system, resin, add)).await
+pub async fn bricks_fit_strip(app: AppHandle, system: BrickSystem, resin: bool, add: bool, contour: Option<f64>) -> Result<StripView, String> {
+    in_background(app, move |state| bricks_fit_strip_impl(state, system, resin, add, contour)).await
 }
 
 /// Lo mismo que el comando, para el conector con IA
-pub(crate) fn bricks_fit_strip_impl(state: &AppState, system: BrickSystem, resin: bool, add: bool) -> Result<StripView, String> {
+/// (`contour`: lo que engordan los contornos, ya medido; la tira sale compensada igual que los ladrillos)
+pub(crate) fn bricks_fit_strip_impl(state: &AppState, system: BrickSystem, resin: bool, add: bool, contour: Option<f64>) -> Result<StripView, String> {
     {
-        let cfg = strip_config(system, resin);
+        let cfg = strip_config(system, resin, contour.unwrap_or(0.0));
         let positions = p3d::fit_strip_labels(&cfg);
         if !add {
             return Ok(StripView { positions, pieces: None });
@@ -1198,13 +1201,59 @@ pub async fn bricks_solve_fit_round(app: AppHandle, system: BrickSystem, resin: 
 
 /// Lo mismo que el comando, para el conector con IA
 pub(crate) fn bricks_solve_fit_round_impl(_state: &AppState, system: BrickSystem, resin: bool, fit: BrickFit, chosen: usize, target: Option<crate::calibrations::CalTarget>) -> Result<SolvedFit, String> {
-    let cfg = strip_config(system, resin);
+    let cfg = strip_config(system, resin, 0.0);
     let fit = p3d::solve_fit_round(&cfg, &fit, chosen).map_err(|e| e.to_string())?;
     let saved = match target {
         Some(t) if !t.printer_id.trim().is_empty() && !t.filament.trim().is_empty() => crate::calibrations::set_value(&t, "brick_round_extra", fit.round_extra, "brick_fit", "").is_ok(),
         _ => false,
     };
     Ok(SolvedFit { fit, saved })
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SolvedContour {
+    /// Lo que engordan los contornos, por lado (mm)
+    pub contour_comp: f64,
+    pub saved: bool,
+}
+
+/// Lo que engordan los contornos, a partir del diámetro de un botón de la tira medido con el calibre
+/// (`printed_with`: la compensación con que se imprimió esa tira). Con `target` queda guardado
+#[tauri::command]
+pub async fn bricks_solve_contour(app: AppHandle, system: BrickSystem, measured: f64, printed_with: Option<f64>, target: Option<crate::calibrations::CalTarget>) -> Result<SolvedContour, String> {
+    in_background(app, move |state| bricks_solve_contour_impl(state, system, measured, printed_with, target)).await
+}
+
+/// Lo mismo que el comando, para el conector con IA
+pub(crate) fn bricks_solve_contour_impl(_state: &AppState, system: BrickSystem, measured: f64, printed_with: Option<f64>, target: Option<crate::calibrations::CalTarget>) -> Result<SolvedContour, String> {
+    let contour_comp = p3d::solve_contour(&system, measured, printed_with.unwrap_or(0.0)).map_err(|e| e.to_string())?;
+    let saved = match target {
+        Some(t) if !t.printer_id.trim().is_empty() && !t.filament.trim().is_empty() => crate::calibrations::set_value(&t, "brick_contour_comp", contour_comp, "brick_fit", "").is_ok(),
+        _ => false,
+    };
+    Ok(SolvedContour { contour_comp, saved })
+}
+
+/// Piezas de confirmación: tres ladrillos de verdad con el encaje elegido (2×2, 2×4 y una placa 2×2), como
+/// piezas de Fabricar. Se imprimen, se arman entre sí y contra un ladrillo comprado
+#[tauri::command]
+pub async fn bricks_fit_check(app: AppHandle, system: BrickSystem, fit: BrickFit) -> Result<SubdivideResultInfo, String> {
+    in_background(app, move |state| bricks_fit_check_impl(state, system, fit)).await
+}
+
+/// Lo mismo que el comando, para el conector con IA
+pub(crate) fn bricks_fit_check_impl(state: &AppState, system: BrickSystem, fit: BrickFit) -> Result<SubdivideResultInfo, String> {
+    let inv_k = 1.0 / mm_per_unit(state);
+    let mut pieces = Vec::new();
+    let mut x = 0.0;
+    for (i, shape) in [BrickShape::block(2, 2, 3), BrickShape::block(2, 4, 3), BrickShape::block(2, 2, 1)].into_iter().enumerate() {
+        let m = p3d::brick_mesh(&system, &shape, &fit).map_err(|e| e.to_string())?;
+        let mesh = remap(&m, |q| Vector3::new((q.x() + x) * inv_k, q.y() * inv_k, q.z() * inv_k));
+        x += shape.studs[0] as f64 * system.pitch + 6.0;
+        let c = p3d::compute_bounding_box(&mesh).center();
+        pieces.push(p3d::LabeledPiece { mesh, id: i, label: format!("{} {} de prueba", i + 1, shape.label()), original_position: [c.x(), c.y(), c.z()], neighbors: Vec::new() });
+    }
+    Ok(install_pieces(state, pieces))
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1224,7 +1273,7 @@ pub async fn bricks_solve_fit(app: AppHandle, system: BrickSystem, resin: bool, 
 /// Lo mismo que el comando, para el conector con IA
 pub(crate) fn bricks_solve_fit_impl(_state: &AppState, system: BrickSystem, resin: bool, chosen: usize, hole_comp: Option<f64>, target: Option<crate::calibrations::CalTarget>) -> Result<SolvedFit, String> {
     {
-        let cfg = strip_config(system, resin);
+        let cfg = strip_config(system, resin, 0.0);
         let fit = p3d::solve_fit(&cfg, chosen, hole_comp).map_err(|e| e.to_string())?;
         let saved = match target {
             Some(t) if !t.printer_id.trim().is_empty() && !t.filament.trim().is_empty() => {

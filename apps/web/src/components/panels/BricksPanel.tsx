@@ -50,6 +50,8 @@ import {
   shapesFor,
   solveFit,
   solveFitRound,
+  solveContour,
+  fitCheck,
   systemFor,
   viewBricks,
   type BrickFit,
@@ -120,37 +122,31 @@ export const BricksPanel: Component<BricksPanelProps> = (props) => {
 
   // ── Encaje medido para esta impresora + filamento (calibración guardada) ──
   const [measuredFrom, setMeasuredFrom] = createSignal<string | undefined>();
-  const [measured] = createResource(
+  const [measured, { refetch: refetchMeasured }] = createResource(
     () => props.calTarget,
-    (tgt) => getCalibration(tgt).then((v) => v.values.brick_stud_clearance?.value).catch(() => undefined),
-  );
-  const [measuredRound] = createResource(
-    () => props.calTarget,
-    (tgt) => getCalibration(tgt).then((v) => v.values.brick_round_extra?.value).catch(() => undefined),
+    (tgt) =>
+      getCalibration(tgt)
+        .then((v) => ({ stud_clearance: v.values.brick_stud_clearance?.value, round_extra: v.values.brick_round_extra?.value, contour_comp: v.values.brick_contour_comp?.value }))
+        .catch(() => undefined),
   );
   let appliedKey = "";
   createEffect(() => {
     const tgt = props.calTarget;
-    const v = measured();
-    if (!tgt || v === undefined) {
+    const m = measured();
+    const found = m ? (Object.entries(m).filter(([, v]) => v !== undefined) as [keyof BrickFit, number][]) : [];
+    if (!tgt || found.length === 0) {
       setMeasuredFrom(undefined);
       return;
     }
-    const key = `${tgt.printer_id}|${tgt.machine}|${tgt.filament}|${v}`;
+    const key = `${tgt.printer_id}|${tgt.machine}|${tgt.filament}|${JSON.stringify(m)}`;
     setMeasuredFrom(t("Encaje medido para {printer} + {filament}", { printer: tgt.printer_name, filament: tgt.filament.split("@")[0].trim() }));
     if (key === appliedKey) return;
     appliedKey = key;
-    if (bricksJob().fit.stud_clearance !== v) setBricksJob({ ...bricksJob(), fit: { ...bricksJob().fit, stud_clearance: v } });
-  });
-  let appliedRound = "";
-  createEffect(() => {
-    const tgt = props.calTarget;
-    const v = measuredRound();
-    if (!tgt || v === undefined) return;
-    const key = `${tgt.printer_id}|${tgt.machine}|${tgt.filament}|${v}`;
-    if (key === appliedRound) return;
-    appliedRound = key;
-    if (bricksJob().fit.round_extra !== v) setBricksJob({ ...bricksJob(), fit: { ...bricksJob().fit, round_extra: v } });
+    const fit = { ...bricksJob().fit };
+    // La tira ya incluye lo que la impresora achica los agujeros: no se suma otra vez
+    if (m?.stud_clearance !== undefined) fit.hole_comp = 0;
+    for (const [k, v] of found) (fit as unknown as Record<string, number>)[k] = v;
+    if (JSON.stringify(fit) !== JSON.stringify(bricksJob().fit)) setBricksJob({ ...bricksJob(), fit });
   });
 
   // ── Vista previa (plan) ──
@@ -637,6 +633,49 @@ export const BricksPanel: Component<BricksPanelProps> = (props) => {
   const [chosen, setChosen] = createSignal<number>(0);
   const [saved, setSaved] = createSignal<boolean | undefined>();
   const [chosenRound, setChosenRound] = createSignal<number>(0);
+  const [studMeasure, setStudMeasure] = createSignal<number | undefined>();
+  const [contourNote, setContourNote] = createSignal<string | undefined>();
+  const useStudMeasure = async () => {
+    const d = studMeasure();
+    if (d === undefined) return;
+    setBusy("other");
+    try {
+      const before = fit().contour_comp;
+      const r = await solveContour(system(), d, before, props.calTarget ?? null);
+      setFit({ contour_comp: r.contour_comp });
+      setContourNote(
+        Math.abs(r.contour_comp - before) > 0.02
+          ? t("Los contornos salen {c} mm anchos por lado. Imprime la tira otra vez: sale corregida, y eliges la posición con esa.", { c: fmtNumber(r.contour_comp, { maximumFractionDigits: 3 }) })
+          : t("El botón sale a la medida: sigue con las posiciones."),
+      );
+      if (r.saved) void refetchMeasured();
+    } catch (e) {
+      setError(tBackend(String(e)));
+    } finally {
+      setBusy(undefined);
+    }
+  };
+  const printCheck = async () => {
+    if (
+      props.hasPieces &&
+      !(await props.confirm({
+        title: t("Imprimir ladrillos de confirmación"),
+        message: t("Ya hay piezas en Fabricar. Los ladrillos de confirmación las reemplazan."),
+        confirmLabel: t("Poner los ladrillos"),
+        danger: true,
+      }))
+    )
+      return;
+    setBusy("other");
+    try {
+      const ok = await props.applyPieces(t("Ladrillos de confirmación"), t("Armando los ladrillos de confirmación..."), async () => (await fitCheck(system(), fit())) ?? undefined);
+      if (ok) props.onStatus(t("Ladrillos de confirmación listos en Piezas: imprímelos y pruébalos entre sí y con un ladrillo comprado"));
+    } catch (e) {
+      setError(tBackend(String(e)));
+    } finally {
+      setBusy(undefined);
+    }
+  };
   const pickRound = async () => {
     const n = chosenRound();
     if (!n) return;
@@ -656,7 +695,7 @@ export const BricksPanel: Component<BricksPanelProps> = (props) => {
       [() => system(), () => props.resin],
       async () => {
         try {
-          setStrip(await fitStrip(system(), props.resin, false));
+          setStrip(await fitStrip(system(), props.resin, false, 0));
         } catch {
           setStrip(undefined);
         }
@@ -676,7 +715,7 @@ export const BricksPanel: Component<BricksPanelProps> = (props) => {
       return;
     setBusy("other");
     try {
-      const ok = await props.applyPieces(t("Tira de prueba de encaje"), t("Armando la tira de prueba..."), async () => (await fitStrip(system(), props.resin, true)).pieces ?? undefined);
+      const ok = await props.applyPieces(t("Tira de prueba de encaje"), t("Armando la tira de prueba..."), async () => (await fitStrip(system(), props.resin, true, fit().contour_comp)).pieces ?? undefined);
       if (ok) props.onStatus(t("Tira de prueba lista en Piezas: ponla en una placa e imprímela"));
     } catch (e) {
       setError(tBackend(String(e)));
@@ -690,7 +729,8 @@ export const BricksPanel: Component<BricksPanelProps> = (props) => {
     setBusy("other");
     try {
       const r = await solveFit(system(), props.resin, n, null, props.calTarget ?? null);
-      setFit({ ...r.fit, grip: fit().grip, forgiving: fit().forgiving });
+      // Solo cambia lo que mide la tira; lo demás (contornos, bisel, agarre) se conserva
+      setFit({ stud_clearance: r.fit.stud_clearance, hole_comp: r.fit.hole_comp });
       setSaved(r.saved);
       props.onStatus(r.saved ? t("Encaje guardado para tu impresora y filamento") : t("Encaje aplicado a este modelo"));
     } catch (e) {
@@ -711,10 +751,20 @@ export const BricksPanel: Component<BricksPanelProps> = (props) => {
         <Button size="sm" fullWidth icon={<Icons.Printer size={14} />} disabled={busy() !== undefined} onClick={() => void printStrip()}>
           {t("Imprimir tira de prueba")}
         </Button>
+        <p class="text-[11px] text-text-muted">{t("1. Mide un botón de la tira con el calibre")}</p>
+        <div class="flex items-end gap-1.5">
+          <div class="flex-1">
+            <NumberInput label={t("Diámetro de un botón")} suffix="mm" value={studMeasure()} min={system().stud_diameter - 0.6} max={system().stud_diameter + 0.6} step={0.01} onChange={(v) => setStudMeasure(v)} />
+          </div>
+          <Button size="sm" variant="default" disabled={studMeasure() === undefined || busy() !== undefined} onClick={() => void useStudMeasure()}>
+            {t("Usar medida")}
+          </Button>
+        </div>
+        <Show when={contourNote()}>{(n) => <Note>{n()}</Note>}</Show>
         <Show when={strip()}>
           {(st) => (
             <div class="space-y-2">
-              <p class="text-[11px] text-text-muted">{t("¿Cuál posición calzó?")}</p>
+              <p class="text-[11px] text-text-muted">{t("2. ¿Cuál posición calzó?")}</p>
               <div class="flex flex-wrap gap-1">
                 <For each={st().positions}>
                   {([n, clearance]) => (
@@ -733,7 +783,7 @@ export const BricksPanel: Component<BricksPanelProps> = (props) => {
               <Button size="sm" fullWidth variant="default" disabled={!chosen() || busy() !== undefined} onClick={() => void pickPosition()}>
                 {t("Usar esta posición")}
               </Button>
-              <p class="text-[11px] text-text-muted">{t("¿Cuál posición de huecos redondos calzó? (los de las piezas de la cáscara)")}</p>
+              <p class="text-[11px] text-text-muted">{t("3. ¿Cuál posición de huecos redondos calzó? (los de las piezas de la cáscara)")}</p>
               <div class="flex flex-wrap gap-1">
                 <For each={st().positions}>
                   {([n]) => (
@@ -759,12 +809,18 @@ export const BricksPanel: Component<BricksPanelProps> = (props) => {
           )}
         </Show>
       </Section>
+      <Section title={t("Confirmar")}>
+        <Note>{t("Tres ladrillos de verdad con el encaje de abajo. Deben agarrar entre sí y con un ladrillo comprado, y soltarse con los dedos. Si quedan duros, sube la holgura del botón; si se caen, bájala.")}</Note>
+        <Button size="sm" fullWidth icon={<Icons.Printer size={14} />} disabled={busy() !== undefined} onClick={() => void printCheck()}>
+          {t("Imprimir ladrillos de confirmación")}
+        </Button>
+      </Section>
       <Section title={t("Valores del encaje")}>
         <Show when={measuredFrom()}>{(m) => <Note tone="ok">{m()}</Note>}</Show>
         <NumberInput label={t("Holgura del botón")} suffix="mm" value={fit().stud_clearance} min={-0.5} max={0.5} step={0.025} onChange={(v) => setFit({ stud_clearance: v })} />
         <NumberInput label={t("Holgura de más en la cáscara")} suffix="mm" value={fit().round_extra ?? 0.05} min={-0.3} max={0.5} step={0.025} onChange={(v) => setFit({ round_extra: v })} />
         <NumberInput label={t("Agujeros que salen chicos")} suffix="mm" value={fit().hole_comp} min={0} max={0.5} step={0.025} onChange={(v) => setFit({ hole_comp: Math.max(0, v) })} />
-        <NumberInput label={t("Contornos que salen anchos")} suffix="mm" value={fit().contour_comp} min={0} max={0.3} step={0.025} onChange={(v) => setFit({ contour_comp: Math.max(0, v) })} />
+        <NumberInput label={t("Contornos que salen anchos")} suffix="mm" value={fit().contour_comp} min={-0.08} max={0.3} step={0.005} onChange={(v) => setFit({ contour_comp: v })} />
         <NumberInput label={t("Bisel de la base")} suffix="mm" value={fit().base_chamfer} min={0} max={1} step={0.05} onChange={(v) => setFit({ base_chamfer: Math.max(0, v) })} />
         <Button size="sm" variant="ghost" onClick={() => patch({ fit: { ...(props.resin ? FIT_RESIN : FIT_FDM), grip: fit().grip, forgiving: fit().forgiving } })}>
           {t("Valores de partida")}

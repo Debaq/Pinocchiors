@@ -53,6 +53,9 @@ export interface ChatPicture {
 
 /** Las piezas de medidas (las mismas que arma el backend por defecto) */
 const CLEARANCES = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6];
+/** Holguras de la tira de encaje de ladrillos (las mismas de `strip_config` en bricks.rs) */
+const BRICK_CLEARANCES = [-0.1, -0.05, 0, 0.05, 0.1, 0.15, 0.2];
+const BRICK_STUD = 4.8;
 const BLOCK = { height: 20, depth: 30, holes: [4, 6, 8, 10] };
 
 /** Pasos cuyo resultado es de la impresora y no depende de la boquilla ni del filamento */
@@ -147,6 +150,10 @@ export const TuneWizard: Component<{
   const [height, setHeight] = createSignal<number>();
   const [zTotal, setZTotal] = createSignal(0);
   const [clearancePick, setClearancePick] = createSignal<number>();
+  // Encaje de ladrillos: botón medido y posiciones que calzaron (hueco cuadrado y redondo)
+  const [brickStud, setBrickStud] = createSignal<number | null>(null);
+  const [brickPick, setBrickPick] = createSignal<number>();
+  const [brickRound, setBrickRound] = createSignal<number>();
   const [blockSize, setBlockSize] = createSignal<[number | null, number | null, number | null]>([null, null, null]);
   const [blockHoles, setBlockHoles] = createSignal<(number | null)[]>(BLOCK.holes.map(() => null));
 
@@ -184,6 +191,9 @@ export const TuneWizard: Component<{
     setMessage(undefined);
     setPickValue(undefined);
     setHeight(undefined);
+    setBrickStud(null);
+    setBrickPick(undefined);
+    setBrickRound(undefined);
   };
 
   const loadDefaults = async (s: TuneStep) => {
@@ -218,6 +228,9 @@ export const TuneWizard: Component<{
     setRange(undefined);
     setPickValue(undefined);
     setHeight(undefined);
+    setBrickStud(null);
+    setBrickPick(undefined);
+    setBrickRound(undefined);
     setError(undefined);
     setMessage(undefined);
     await loadDefaults(s);
@@ -322,6 +335,23 @@ export const TuneWizard: Component<{
       }
       case "block":
         return undefined;
+      case "brick_fit": {
+        const i = brickPick();
+        const entries: Record<string, number> = {};
+        if (i !== undefined) entries.brick_stud_clearance = BRICK_CLEARANCES[i];
+        const j = brickRound();
+        // La cáscara suma esta holgura a la del botón
+        if (i !== undefined && j !== undefined) entries.brick_round_extra = Math.round((BRICK_CLEARANCES[j] - BRICK_CLEARANCES[i]) * 1000) / 1000;
+        const d = brickStud();
+        if (d !== null) {
+          // El botón se imprimió ya compensado con lo guardado: lo que sobra se suma
+          const before = values().brick_contour_comp?.value ?? 0;
+          const comp = (d - (BRICK_STUD - 2 * before)) / 2;
+          if (Math.abs(d - BRICK_STUD) <= 0.6) entries.brick_contour_comp = Math.min(0.3, Math.max(-0.08, Math.round(comp * 200) / 200));
+        }
+        // Se puede guardar solo el botón medido, para repetir la tira ya corregida
+        return Object.keys(entries).length ? entries : undefined;
+      }
       case "skew": {
         const f = skewFromMeasures();
         return f === undefined ? undefined : { skew_xy: Math.round(f * 1e6) / 1e6 };
@@ -811,6 +841,25 @@ export const TuneWizard: Component<{
                           value={clearancePick() === undefined ? "" : String(clearancePick())}
                           onChange={(v) => setClearancePick(v === "" ? undefined : Number(v))}
                         />
+                      </Match>
+                      <Match when={s().test === "brick_fit"}>
+                        <div class="space-y-2">
+                          <NumberInput label={t("Diámetro de un botón (calibre)")} value={brickStud() ?? undefined} onChange={(v) => setBrickStud(v)} min={4} max={5.6} step={0.01} suffix="mm" />
+                          <p class="text-text-muted">{t("Debería medir 4,80 mm. Si sale más de 0,04 mm distinto, guarda y repite la tira: la próxima sale corregida.")}</p>
+                          <Select
+                            label={t("Hueco cuadrado: entra justa en")}
+                            options={[{ value: "", label: "—" }, ...BRICK_CLEARANCES.map((c, i) => ({ value: String(i), label: t("Posición {n}: {c} mm", { n: i + 1, c: fmtNumber(c, { maximumFractionDigits: 3, signDisplay: "exceptZero" }) }) }))]}
+                            value={brickPick() === undefined ? "" : String(brickPick())}
+                            onChange={(v) => setBrickPick(v === "" ? undefined : Number(v))}
+                          />
+                          <Select
+                            label={t("Hueco redondo: entra justa en")}
+                            options={[{ value: "", label: "—" }, ...BRICK_CLEARANCES.map((c, i) => ({ value: String(i), label: t("Posición {n}: {c} mm", { n: i + 1, c: fmtNumber(c, { maximumFractionDigits: 3, signDisplay: "exceptZero" }) }) }))]}
+                            value={brickRound() === undefined ? "" : String(brickRound())}
+                            onChange={(v) => setBrickRound(v === "" ? undefined : Number(v))}
+                          />
+                          <p class="text-text-muted">{t("Si ninguna posición calza, anota la más cercana: en el panel Ladrillos puedes afinar el valor a mano e imprimir tres ladrillos de confirmación.")}</p>
+                        </div>
                       </Match>
                       <Match when={s().test === "block"}>
                         <div class="grid grid-cols-3 gap-1.5">

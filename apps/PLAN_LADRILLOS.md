@@ -271,7 +271,17 @@ L5 (la parte más difícil) → L7 → L8 → L6 → L9 → L10 → L11.
   pieza en el visor (`bricks_pick`), deslizador «Separar»; conector:
   `print_bricks_piece_open/return/release`.
 
+- 2026-12-05 (calibración del encaje, sin probar en impresora): paso «Encaje de ladrillos»
+  en «Poner a punto» (prueba `brick_fit`, avanzado; también en el conector); la tira
+  sale compensada con el botón medido (`solve_contour`, clave `brick_contour_comp`);
+  `brick_round_extra` ahora sí se guarda (faltaba registrar la clave); elegir posición
+  ya no borra contornos ni bisel; «Imprimir ladrillos de confirmación» (`bricks_fit_check`:
+  2×2, 2×4 y placa 2×2 con el encaje elegido).
+
 ## Pendiente
+
+- Encaje: los valores de partida y el rango de la tira son estimados; corregirlos con
+  la primera tira impresa de verdad. Agujeros (`hole_comp`) queda en 0 al usar la tira.
 
 - L11: probar en la app y en la impresora (tira de prueba, modelo chico, mezcla
   con ladrillos comprados). Nada de la segunda tanda se ha visto en pantalla.

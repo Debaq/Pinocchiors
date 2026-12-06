@@ -32,6 +32,7 @@ const TESTS: &[&str] = &[
     "skew",
     "clearance",
     "block",
+    "brick_fit",
 ];
 
 /// Los pasos en el orden recomendado: prueba, título, qué se guarda y qué sigue siendo válido de antes
@@ -54,6 +55,7 @@ const STEPS: &[Step] = &[
     Step { test: "volumetric_speed", title: "Max volumetric speed", keys: &["max_volumetric_speed"], filament: true },
     Step { test: "clearance", title: "Fit clearance (clearance plate)", keys: &["fit_clearance"], filament: false },
     Step { test: "block", title: "Dimensions and holes (measured block)", keys: &["hole_comp"], filament: false },
+    Step { test: "brick_fit", title: "Snap-brick fit (test strip; only needed to print bricks)", keys: &["brick_stud_clearance"], filament: true },
     Step { test: "shaper_frequency", title: "Input shaping, frequency (Klipper)", keys: &["shaper_freq_x", "shaper_freq_y"], filament: false },
     Step { test: "shaper_damping", title: "Input shaping, damping (Klipper)", keys: &["shaper_damping"], filament: false },
     Step { test: "vfa", title: "VFA (fine wall ripples)", keys: &["vfa_speed"], filament: false },
@@ -403,6 +405,7 @@ fn reading_text(test: &str, reading: &Value, unit: &str) -> Vec<String> {
             "shaper_damping" => "Look for where ringing is least at that frequency.",
             "cornering" => "Look for the highest value that still has sharp, bulge-free corners.",
             "clearance" => "Measure which plate pair of pieces slides together with a snug fit; its clearance is the result.",
+            "brick_fit" => "Three strips: studs, square sockets and round sockets, numbered 1-7 (clearance -0.10 to +0.20 mm). Measure one stud with calipers (nominal 4.80 mm): save (measured - 4.80) / 2 as brick_contour_comp and print the strip again if it changed by more than 0.02. Then press the stud strip into each socket position: save the clearance of the snug square one as brick_stud_clearance, and the clearance of the snug round one minus brick_stud_clearance as brick_round_extra.",
             "block" => "Measure the printed block with calipers and compare with the nominal sizes: the difference gives the hole compensation and the shrink per axis.",
             _ => "",
         }

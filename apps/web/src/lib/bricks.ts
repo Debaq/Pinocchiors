@@ -337,7 +337,10 @@ export const partsList = () => invoke<PartsView>("bricks_parts");
 export const partsCsv = (path: string) => invoke<number>("bricks_parts_csv", { path });
 export const buildSteps = (maxPieces: number) => invoke<StepView[]>("bricks_steps", { maxPieces });
 export const makePlates = (includeStandard: boolean, byColor = false) => invoke<PieceList>("bricks_plates", { includeStandard, byColor });
-export const fitStrip = (system: BrickSystem, resin: boolean, add: boolean) => invoke<StripView>("bricks_fit_strip", { system, resin, add });
+export const fitStrip = (system: BrickSystem, resin: boolean, add: boolean, contour: number | null = null) => invoke<StripView>("bricks_fit_strip", { system, resin, add, contour });
+export const solveContour = (system: BrickSystem, measured: number, printedWith: number, target: CalTarget | null) =>
+  invoke<{ contour_comp: number; saved: boolean }>("bricks_solve_contour", { system, measured, printedWith, target });
+export const fitCheck = (system: BrickSystem, fit: BrickFit) => invoke<PieceList>("bricks_fit_check", { system, fit });
 export const solveFit = (system: BrickSystem, resin: boolean, chosen: number, holeComp: number | null, target: CalTarget | null) =>
   invoke<SolvedFit>("bricks_solve_fit", { system, resin, chosen, holeComp, target });
 export const solveFitRound = (system: BrickSystem, resin: boolean, fit: BrickFit, chosen: number, target: CalTarget | null) =>

@@ -153,9 +153,14 @@ pub(crate) fn slice_calibration_impl(
     let base = slicer::build_config(&settings).map_err(|e| e.to_string())?;
     let bed = slicer_bed(&base);
     let (config, parts, calib, reading, unit, (start, end, step)) = match test {
-        "clearance" | "block" => {
+        "clearance" | "block" | "brick_fit" => {
             use pinocchio_print3d as p3d;
-            let meshes: Vec<Mesh> = if test == "clearance" {
+            let meshes: Vec<Mesh> = if test == "brick_fit" {
+                // La tira de encaje de ladrillos, compensada con lo que ya se midió del botón
+                let contour = calibration.and_then(|t| crate::calibrations::view(t).ok()).and_then(|v| v.values.get("brick_contour_comp").map(|c| c.value)).unwrap_or(0.0);
+                let cfg = crate::bricks::strip_config(p3d::BrickSystem::standard(), false, contour);
+                p3d::fit_strip(&cfg).map_err(|e| e.to_string())?.into_iter().map(|(_, m)| m).collect()
+            } else if test == "clearance" {
                 p3d::clearance_test(&p3d::ClearanceTest::default()).map_err(|e| e.to_string())?.into_iter().map(|(_, m)| m).collect()
             } else {
                 vec![p3d::calibration_block(&p3d::CalibrationBlock::default()).map_err(|e| e.to_string())?]
@@ -230,7 +235,7 @@ pub(crate) fn calibration_defaults_impl(
     let settings = with_calibration(settings, calibration)?;
     let base = slicer::build_config(&settings).map_err(|e| e.to_string())?;
     let filament_type = slicer::calib::filament_type(&base);
-    if test == "clearance" || test == "block" {
+    if test == "clearance" || test == "block" || test == "brick_fit" {
         return Ok(CalibrationDefaults { start: 0.0, end: 0.0, step: 0.0, unit: "mm".into(), reading: slicer::calib::Reading::Live, filament_type });
     }
     let t: slicer::calib::CalibTest = serde_json::from_value(Value::String(test.to_string())).map_err(|_| format!("No hay una prueba «{test}»"))?;

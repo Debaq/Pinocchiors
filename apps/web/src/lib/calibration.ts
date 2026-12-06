@@ -90,6 +90,7 @@ export type CalibTestId =
   | "volumetric_speed"
   | "clearance"
   | "block"
+  | "brick_fit"
   | "shaper_frequency"
   | "shaper_damping"
   | "vfa"
@@ -197,6 +198,14 @@ export const TUNE_STEPS: TuneStep[] = [
     look: "Ya frío, mide el bloque con el calibre (largo, fondo y alto) y el diámetro de sus agujeros.",
   },
   {
+    test: "brick_fit",
+    keys: ["brick_stud_clearance"],
+    title: "Encaje de ladrillos",
+    fixes: "Que los ladrillos impresos agarren bien entre sí y con ladrillos comprados. Solo hace falta si vas a imprimir ladrillos.",
+    look: "Salen tres tiras: una con botones, una con huecos cuadrados y una con huecos redondos, numeradas. Mide un botón con el calibre. Después prueba la tira de botones en cada posición: ¿en cuál entra justa, apretando con los dedos, y no se cae al darla vuelta?",
+    advanced: true,
+  },
+  {
     test: "shaper_frequency",
     keys: ["shaper_freq_x", "shaper_freq_y"],
     title: "Vibraciones (input shaping)",
@@ -253,6 +262,9 @@ export const KEY_FORMAT: Record<string, { label: string; unit: string; digits: n
   max_volumetric_speed: { label: "Velocidad máxima", unit: "mm³/s", digits: 1 },
   fit_clearance: { label: "Holgura", unit: "mm", digits: 3 },
   hole_comp: { label: "Agujeros", unit: "mm", digits: 3 },
+  brick_stud_clearance: { label: "Ladrillos: holgura del botón", unit: "mm", digits: 3 },
+  brick_round_extra: { label: "Ladrillos: holgura de más en la cáscara", unit: "mm", digits: 3 },
+  brick_contour_comp: { label: "Ladrillos: contornos que salen anchos", unit: "mm", digits: 3 },
   shrink_x: { label: "Contracción X", unit: "%", digits: 2, percent: true },
   shrink_y: { label: "Contracción Y", unit: "%", digits: 2, percent: true },
   shrink_z: { label: "Contracción Z", unit: "%", digits: 2, percent: true },
