@@ -102,7 +102,10 @@ diameter / hinge tongue / swivel shaft; default the largest that fits), `width` 
 limb; wider bends more), `hinge_turn` degrees to turn the hinge axis around the limb (0 = bends front/back), \
 `one_way` (hinge bends one way only), `stop` (hinge stop angle), `taper` (ball: taper the hanging part to bend up to \
 this angle). `in_place`: print it already assembled as one piece (standing, Z up; printed-in pin, pointed roofs \
-so no supports go inside, at least 0.4 mm clearance) instead of snap-together pieces. Clearances come from the \
+so no supports go inside, at least 0.4 mm clearance) instead of snap-together pieces. `inlays`: parts that lie against the body and cannot be cut \
+with a band (an ear flat on the head, a patch of another colour): each has an `outline` (points around it, seen from \
+the front) and a `direction` pointing out of the model; it comes off as its own piece that drops into a pocket and \
+holds with two pegs. Clearances come from the \
 printer and material. Replaces the current pieces. Example: {\"joints\": \
 [{\"point\": [10, 5, 30], \"direction\": [0, 0, -1], \"kind\": \"ball\"}, {\"point\": [10, 5, 15], \
 \"direction\": [0, 0, -1], \"kind\": \"hinge\", \"one_way\": true, \"stop\": 120}]}.",
@@ -124,7 +127,20 @@ printer and material. Replaces the current pieces. Example: {\"joints\": \
                         ("taper", number_in("Ball: taper the hanging part to bend up to this angle (0 = no)", 0.0, 90.0), false),
                     ]),
                 ),
-                true,
+                false,
+            ),
+            (
+                "inlays",
+                array(
+                    "Plug-in pieces for parts that do not hang from a neck (ears, patches)",
+                    object(&[
+                        ("outline", array("Outline seen from the front, points near the surface", point("[x, y, z] mm", 3)), true),
+                        ("direction", point("Outwards from the model: the way the piece goes in and out [x, y, z]", 3), true),
+                        ("depth", number_in("How deep the pocket goes below the outline, mm (default 2)", 0.0, 500.0), false),
+                        ("peg", number_in("Peg diameter in mm (default 4; 0 = no pegs)", 0.0, 50.0), false),
+                    ]),
+                ),
+                false,
             ),
             ("in_place", boolean("Print already assembled, as one piece (default false)"), false),
             printer_prop(),
@@ -144,7 +160,16 @@ fn articulate(ctx: &Ctx, args: &Value) -> Result<Output, Fail> {
         Some([c(0)? / scale, c(2)? / scale, -c(1)? / scale])
     };
     let list = args["joints"].as_array().cloned().unwrap_or_default();
-    if list.is_empty() {
+    // Piezas encajadas: contorno y dirección como se muestran → escena
+    let mut inlays = Vec::new();
+    for (i, n) in args["inlays"].as_array().into_iter().flatten().enumerate() {
+        let outline: Option<Vec<[f64; 3]>> = n["outline"].as_array().map(|l| l.iter().map(|p| scene(p, k)).collect()).unwrap_or_default();
+        let (Some(outline), Some(out)) = (outline.filter(|o| o.len() >= 3), scene(&n["direction"], 1.0)) else {
+            return Err(Fail::new(format!("inlay {}: needs `outline` (3 or more [x, y, z] points) and `direction` [x, y, z]", i + 1)));
+        };
+        inlays.push(json!({ "outline": outline, "outward": out, "depth_mm": n["depth"].as_f64().unwrap_or(2.0), "peg_mm": n["peg"].as_f64().unwrap_or(4.0) }));
+    }
+    if list.is_empty() && inlays.is_empty() {
         return Err(Fail::new("no joints given").hint("pass `joints`: [{\"point\": [x, y, z], \"direction\": [x, y, z]}]"));
     }
     let mut joints = Vec::new();
@@ -181,9 +206,9 @@ fn articulate(ctx: &Ctx, args: &Value) -> Result<Output, Fail> {
     let clearance = fab["normal"].as_f64().unwrap_or(0.3);
     let min_wall = fab["min_wall"].as_f64().unwrap_or(1.6).max(1.2);
     let in_place = arg_bool(args, "in_place").unwrap_or(false);
-    let r = ctx.call("articulated_apply", json!({ "joints": joints, "clearance": clearance, "minWall": min_wall, "inPlace": in_place }))?;
+    let r = ctx.call("articulated_apply", json!({ "joints": joints, "inlays": inlays, "clearance": clearance, "minWall": min_wall, "inPlace": in_place }))?;
     let pieces = r["pieces"].as_array().cloned().unwrap_or_default();
-    let mut lines = vec![format!("{} joint(s), {} piece(s) (clearance {} mm):", joints.len(), pieces.len(), num(clearance))];
+    let mut lines = vec![format!("{} joint(s), {} plug-in piece(s), {} piece(s) in all (clearance {} mm):", joints.len(), inlays.len(), pieces.len(), num(clearance))];
     for piece in &pieces {
         lines.push(format!("  {}: {}", piece["label"].as_str().unwrap_or(""), dims(&piece["dimensions"])));
     }

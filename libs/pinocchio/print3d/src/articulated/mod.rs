@@ -9,9 +9,11 @@
 //! - [`mechanisms`]: rótula, bisagra, giro y eslabón dentro de la franja.
 
 mod band;
+mod inlay;
 mod local_cut;
 mod mechanisms;
 
 pub use band::*;
+pub use inlay::*;
 pub use local_cut::*;
 pub use mechanisms::*;

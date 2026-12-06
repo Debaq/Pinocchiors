@@ -198,6 +198,29 @@ pub struct JointInput {
     pub hinge_max_deg: f64,
 }
 
+/// Una pieza encajada como la manda la interfaz: contorno y dirección en la escena, medidas en mm
+#[derive(Debug, Clone, Deserialize)]
+pub struct InlayInput {
+    /// Contorno mirando de frente (puntos cerca de la superficie)
+    pub outline: Vec<[f64; 3]>,
+    /// Hacia afuera del modelo
+    pub outward: [f64; 3],
+    /// Cuánto se mete el rebaje (mm)
+    #[serde(default)]
+    pub depth_mm: f64,
+    /// Diámetro de los pernos (mm; 0 = sin pernos)
+    #[serde(default)]
+    pub peg_mm: f64,
+}
+
+impl InlayInput {
+    fn to_print(&self, k: f64) -> p3d::Inlay {
+        // Escena (Y arriba, unidades) → impresión (Z arriba, mm): lo inverso de `point_out`
+        let point = |p: &[f64; 3]| [p[0] * k, -p[2] * k, p[1] * k];
+        p3d::Inlay { outline: self.outline.iter().map(point).collect(), outward: [self.outward[0], -self.outward[2], self.outward[1]], depth: self.depth_mm.max(0.0), peg: self.peg_mm.max(0.0) }
+    }
+}
+
 impl JointInput {
     fn to_print(&self, k: f64, clearance: f64, min_wall: f64) -> (Band, p3d::MechanismParams) {
         let band = self.band.to_print(k);
@@ -234,8 +257,8 @@ pub async fn articulated_bend(app: AppHandle, joint: JointInput, clearance: f64,
 /// Arma las articulaciones sobre el modelo y deja el resultado como piezas de Fabricar (cuerpo,
 /// cada parte que cuelga y los pasadores), igual que «Dividir en piezas»
 #[tauri::command]
-pub async fn articulated_apply(app: AppHandle, joints: Vec<JointInput>, clearance: f64, min_wall: f64, in_place: Option<bool>) -> Result<ApplyResult, String> {
-    in_background(app, move |state| articulated_apply_impl(state, &joints, clearance, min_wall, in_place.unwrap_or(false))).await
+pub async fn articulated_apply(app: AppHandle, joints: Vec<JointInput>, clearance: f64, min_wall: f64, in_place: Option<bool>, inlays: Option<Vec<InlayInput>>) -> Result<ApplyResult, String> {
+    in_background(app, move |state| articulated_apply_impl(state, &joints, &inlays.unwrap_or_default(), clearance, min_wall, in_place.unwrap_or(false))).await
 }
 
 /// Resultado de aplicar: las piezas (como al dividir) y los avisos
@@ -251,8 +274,8 @@ pub struct ApplyResult {
 /// Holgura mínima para imprimir ya armado (mm): con menos, las partes se pegan al imprimir
 const IN_PLACE_CLEARANCE: f64 = 0.4;
 
-pub(crate) fn articulated_apply_impl(state: &AppState, joints: &[JointInput], clearance: f64, min_wall: f64, in_place: bool) -> Result<ApplyResult, String> {
-    if joints.is_empty() {
+pub(crate) fn articulated_apply_impl(state: &AppState, joints: &[JointInput], inlays: &[InlayInput], clearance: f64, min_wall: f64, in_place: bool) -> Result<ApplyResult, String> {
+    if joints.is_empty() && inlays.is_empty() {
         return Err("No hay articulaciones para aplicar".into());
     }
     let (mesh, k) = model_mm(state)?;
@@ -267,7 +290,23 @@ pub(crate) fn articulated_apply_impl(state: &AppState, joints: &[JointInput], cl
             (band, params)
         })
         .collect();
-    let built = p3d::build_joints(&mesh, &list).map_err(|(i, e)| format!("Articulación {}: {e}", i + 1))?;
+    let mut built = p3d::build_joints(&mesh, &list).map_err(|(i, e)| format!("Articulación {}: {e}", i + 1))?;
+    // Piezas encajadas (orejas, parches): cada una sale de la parte donde más material toma
+    for (i, inlay) in inlays.iter().enumerate() {
+        let inlay = inlay.to_print(k);
+        let mut best: Option<(usize, p3d::InlayCut)> = None;
+        let mut why = None;
+        for (j, part) in built.parts.iter().enumerate() {
+            match p3d::inlay_cut(part, &inlay, clearance) {
+                Ok(cut) if best.as_ref().is_none_or(|b| cut.volume > b.1.volume) => best = Some((j, cut)),
+                Ok(_) => {}
+                Err(e) => why = why.or(Some(e)),
+            }
+        }
+        let (j, cut) = best.ok_or_else(|| format!("Pieza encajada {}: {}", i + 1, why.map_or("no toca el modelo".to_string(), |e| e.to_string())))?;
+        built.parts[j] = cut.body;
+        built.parts.push(cut.piece);
+    }
     let notes = built.notes.clone();
     if in_place {
         // Todas las partes en una sola pieza (varias cáscaras): salen juntas, en su lugar

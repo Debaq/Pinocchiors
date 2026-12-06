@@ -781,14 +781,14 @@ fn frame_axes(z: Vector3, params: &MechanismParams) -> (Vector3, Vector3) {
     (x, y)
 }
 
-fn check(m: Manifold) -> Result<Manifold, MechanismError> {
+pub(super) fn check(m: Manifold) -> Result<Manifold, MechanismError> {
     match m.status() {
         MfError::NoError => Ok(m),
         e => Err(MechanismError::Boolean { message: format!("{e:?}") }),
     }
 }
 
-fn to_manifold(mesh: &Mesh) -> Result<Manifold, MechanismError> {
+pub(super) fn to_manifold(mesh: &Mesh) -> Result<Manifold, MechanismError> {
     let mut tri_verts = Vec::with_capacity(mesh.faces.len() * 3);
     for &e0 in &mesh.faces {
         let e1 = mesh.edges[e0].next;
@@ -810,7 +810,7 @@ fn to_manifold(mesh: &Mesh) -> Result<Manifold, MechanismError> {
     }
 }
 
-fn from_manifold(m: &Manifold) -> Mesh {
+pub(super) fn from_manifold(m: &Manifold) -> Mesh {
     let gl = m.get_mesh_gl64(0);
     let np = (gl.num_prop as usize).max(3);
     let v: Vec<Vector3> = gl.vert_properties.chunks(np).map(|c| Vector3::new(c[0], c[1], c[2])).collect();

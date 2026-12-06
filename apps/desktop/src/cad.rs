@@ -5399,7 +5399,11 @@ pub mod bridge {
             }
             "articulated_apply" => {
                 let in_place = args.get("inPlace").and_then(Value::as_bool).unwrap_or(false);
-                ok(crate::articulated::articulated_apply_impl(state, &arg::<Vec<crate::articulated::JointInput>>(args, "joints")?, arg(args, "clearance")?, arg(args, "minWall")?, in_place)?)
+                let inlays: Vec<crate::articulated::InlayInput> = match args.get("inlays") {
+                    Some(v) if !v.is_null() => serde_json::from_value(v.clone()).map_err(|e| format!("inlays: {e}"))?,
+                    _ => Vec::new(),
+                };
+                ok(crate::articulated::articulated_apply_impl(state, &arg::<Vec<crate::articulated::JointInput>>(args, "joints")?, &inlays, arg(args, "clearance")?, arg(args, "minWall")?, in_place)?)
             }
             "articulated_rig" => ok(crate::articulated::articulated_rig_impl(state)?),
             "bricks_fit_scale" => ok(crate::bricks::bricks_fit_scale_impl(state, arg(args, "system")?, arg(args, "target")?)?),
