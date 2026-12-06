@@ -84,6 +84,25 @@ pub fn local_ring(mesh: &Mesh, plane: &Plane, pick: Vector3) -> Result<LocalRing
     Ok(section.ring_info(&group))
 }
 
+/// Qué tan lejos queda `pick` del anillo más cercano que ese plano corta en la malla (0 si cae
+/// adentro de uno); `None` si el plano no la cruza. Sirve para saber a cuál de varias piezas le
+/// toca un corte
+pub fn pick_distance(mesh: &Mesh, plane: &Plane, pick: Vector3) -> Option<Real> {
+    let section = Section::new(mesh, plane).ok()?;
+    let p = section.to2(pick);
+    section
+        .rings
+        .iter()
+        .map(|r| {
+            if r.loop2.len() >= 3 && point_in_polygon(p, &r.loop2) {
+                return 0.0;
+            }
+            let m = r.loop2.len();
+            (0..m).map(|i| seg_dist(p, r.loop2[i], r.loop2[(i + 1) % m])).fold(Real::MAX, Real::min)
+        })
+        .min_by(Real::total_cmp)
+}
+
 /// Corta solo el anillo del modelo más cercano a `pick`
 ///
 /// `pick` es el punto que marcó el usuario (sobre la superficie, cerca del

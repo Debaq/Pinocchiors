@@ -7,7 +7,7 @@ use pinocchio_math::{Real, Vector3};
 use pinocchio_mesh::Mesh;
 use serde::{Deserialize, Serialize};
 
-use super::local_cut::{local_cut, local_ring, LocalCutError, LocalRing};
+use super::local_cut::{local_cut, local_ring, pick_distance, LocalCutError, LocalRing};
 use crate::capping::{point_in_polygon, P2};
 use crate::contact::plane_basis;
 use crate::{compute_volume, Plane};
@@ -69,6 +69,12 @@ pub struct BandCut {
     pub removed: Mesh,
     /// La parte que cuelga queda del lado de la normal
     pub child_in_front: bool,
+}
+
+/// Qué tan lejos queda el punto marcado de lo que la franja cortaría en esa malla (0 = cae
+/// adentro); `None` si la franja no la cruza
+pub fn band_distance(mesh: &Mesh, band: &Band) -> Option<Real> {
+    pick_distance(mesh, &band.plane(0.0), band.pick_vec())
 }
 
 /// Los dos anillos de la franja y el espacio que hay adentro, sin cortar

@@ -24,7 +24,7 @@ use pinocchio_mesh::Mesh;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use super::band::{band_cut, band_preview, Band};
+use super::band::{band_cut, band_distance, band_preview, Band};
 use super::local_cut::LocalCutError;
 use crate::contact::plane_basis;
 
@@ -312,7 +312,11 @@ pub fn build_joints(mesh: &Mesh, joints: &[(Band, MechanismParams)]) -> Result<A
         // La pieza donde la franja se puede cortar; si ninguna, el error de la primera
         let mut first_err = None;
         let mut done = false;
-        for j in 0..out.parts.len() {
+        // Primero la pieza donde cae el punto marcado: el corte toma el anillo más cercano, y en
+        // otra pieza (el cuerpo, cuando la pata ya se separó) cortaría una parte que no es
+        let mut order: Vec<(usize, Real)> = (0..out.parts.len()).filter_map(|j| band_distance(&out.parts[j], band).map(|d| (j, d))).collect();
+        order.sort_by(|a, b| a.1.total_cmp(&b.1));
+        for (j, _) in order {
             match build_joint(&out.parts[j], band, params) {
                 Ok(built) => {
                     out.notes.extend(built.notes.iter().map(|n| format!("Articulación {}: {n}", i + 1)));
