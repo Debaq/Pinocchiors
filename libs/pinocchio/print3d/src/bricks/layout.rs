@@ -171,11 +171,14 @@ pub struct LayoutConfig {
     /// distintas. Las celdas que no están aquí no restringen. No se guarda: se calcula
     #[serde(skip)]
     pub zones: HashMap<CellPos, u16>,
+    /// Primero ladrillos de alto completo: una placa solo va donde no cabe un ladrillo o al reparar
+    #[serde(skip)]
+    pub tall_first: bool,
 }
 
 impl Default for LayoutConfig {
     fn default() -> Self {
-        Self { allowed: default_allowed_shapes(), hollow: None, locked: Vec::new(), first_id: 1, reserved: Vec::new(), seed: 0, max_repairs: 300, apply_reinforcements: false, zones: HashMap::new() }
+        Self { allowed: default_allowed_shapes(), hollow: None, locked: Vec::new(), first_id: 1, reserved: Vec::new(), seed: 0, max_repairs: 300, apply_reinforcements: false, tall_first: false, zones: HashMap::new() }
     }
 }
 
@@ -357,6 +360,7 @@ struct Ctx {
     regions: usize,
     /// Zona de cada celda (0 = sin restricción); vacío si no hay zonas
     zone: Vec<u16>,
+    tall_first: bool,
 }
 
 impl Ctx {
@@ -598,6 +602,9 @@ impl Ctx {
             let (px, sx, sz) = self.layer_dir(y, var);
             let hm = self.hmax(y);
             let mut best: Option<(f64, Piece)> = None;
+            // con `tall_first`, al empezar un piso gana siempre un ladrillo de alto completo si cabe alguno
+            let want_tall = self.tall_first && !var.plates_only && hm == COURSE;
+            let mut best_tall: Option<(f64, Piece)> = None;
             for &[fx, fz, h] in &self.cands {
                 if h > hm || (var.plates_only && h > 1) {
                     continue;
@@ -612,6 +619,12 @@ impl Ctx {
                 if best.is_none_or(|(b, _)| s > b) {
                     best = Some((s, pc));
                 }
+                if want_tall && h == COURSE && best_tall.is_none_or(|(b, _)| s > b) {
+                    best_tall = Some((s, pc));
+                }
+            }
+            if best_tall.is_some() {
+                best = best_tall;
             }
             let pc = best.map_or(Piece { p: [x, y, z], f: [1, 1], h: 1, locked: None }, |b| b.1);
             added.push(self.add(pc));
@@ -1065,6 +1078,7 @@ pub fn layout_interior(grid: &BrickGrid, cfg: &LayoutConfig) -> Result<(Vec<Bric
             allowed: allowed.clone(),
             regions: 0,
             zone: zone.clone(),
+            tall_first: cfg.tall_first,
         };
         for (k, lp) in cfg.locked.iter().enumerate() {
             let [fx, fz] = lp.footprint();

@@ -333,6 +333,8 @@ export const BricksPanel: Component<BricksPanelProps> = (props) => {
         <Show when={blocksMode()}>
           <NumberInput label={t("Relleno del borde")} suffix="%" value={Math.round(job().blocks.min_fill * 100)} min={20} max={80} step={5} onChange={(v) => patch({ blocks: { ...job().blocks, min_fill: Math.min(0.8, Math.max(0.2, v / 100)) } })} />
           <Note>{t("Cuánto debe ocupar el modelo una celda del borde para que lleve pieza. Más bajo = modelo más gordo; más alto = más flaco.")}</Note>
+          <Checkbox small label={t("Solo ladrillos de alto completo")} checked={job().blocks.bricks_only} onChange={(v) => patch({ blocks: { ...job().blocks, bricks_only: v } })} hint={t("La forma se ajusta a pisos de un ladrillo y las placas solo se usan para trabar: muchas menos piezas y más fácil de armar.")} />
+          <Checkbox small label={t("Núcleos propios en el centro")} checked={job().blocks.core} onChange={(v) => patch({ blocks: { ...job().blocks, core: v } })} hint={t("El centro, que no se ve, se llena con pocas piezas grandes impresas en vez de muchos ladrillos.")} />
           <Checkbox small label={t("Pendientes en los escalones")} checked={job().blocks.slopes} onChange={(v) => patch({ blocks: { ...job().blocks, slopes: v } })} hint={t("Cambia el ladrillo de la orilla de cada escalón por una pendiente: las curvas se ven más suaves. Solo donde no debilita el armado.")} />
         </Show>
       </Section>
@@ -340,7 +342,10 @@ export const BricksPanel: Component<BricksPanelProps> = (props) => {
         {(q) => (
           <Section title={t("Calidad del armado")}>
             <Note tone={q().ok ? "ok" : "warn"}>{q().ok ? t("Listo para armar: todo trabado, estable y sin agarres débiles") : t("Todavía no está para entregar: revisa los avisos")}</Note>
-            <p class="text-[11px] text-text">{t("{n} piezas de catálogo", { n: q().pieces })}</p>
+            <p class="text-[11px] text-text">{t("{n} piezas", { n: q().pieces })}</p>
+            <Show when={(summary()?.blocks?.cores ?? 0) > 0}>
+              <p class="text-[11px] text-text-muted">{t("{n} núcleos propios en el centro", { n: summary()?.blocks?.cores ?? 0 })}</p>
+            </Show>
             <Show when={(summary()?.blocks?.slopes ?? 0) > 0}>
               <p class="text-[11px] text-text-muted">{t("{n} pendientes en los escalones", { n: summary()?.blocks?.slopes ?? 0 })}</p>
             </Show>

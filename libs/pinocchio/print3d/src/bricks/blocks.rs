@@ -37,11 +37,16 @@ pub struct BlocksConfig {
     pub min_group: usize,
     /// Pone pendientes en los escalones para que las curvas no se vean como escalera
     pub slopes: bool,
+    /// Solo ladrillos de alto completo: la forma se ajusta a pisos de un ladrillo (3 placas)
+    /// y no se usan placas. Da muchas menos piezas
+    pub bricks_only: bool,
+    /// Rellena el centro con piezas propias grandes (núcleos) en vez de muchos ladrillos
+    pub core: bool,
 }
 
 impl Default for BlocksConfig {
     fn default() -> Self {
-        Self { min_fill: 0.5, thin_fill: 0.18, min_group: 6, slopes: true }
+        Self { min_fill: 0.5, thin_fill: 0.18, min_group: 6, slopes: true, bricks_only: true, core: true }
     }
 }
 
@@ -52,6 +57,9 @@ pub struct BlocksReport {
     pub filled: usize,
     /// Celdas de partes finas que se conservaron
     pub thin_kept: usize,
+    /// Núcleos (piezas propias grandes del centro)
+    #[serde(default)]
+    pub cores: usize,
     /// Pendientes puestas en los escalones
     #[serde(default)]
     pub slopes: usize,
@@ -119,9 +127,150 @@ pub fn block_grid(border: &BrickGrid, fills: &[f32], cfg: &BlocksConfig) -> (Bri
     for c in thin {
         grid.set(c, CellState::Inside);
     }
+    if cfg.bricks_only {
+        let (snapped, thick) = snap_to_bricks(&grid);
+        grid = snapped;
+        report.thin_kept += thick;
+    }
     report.crumbs = clean_grid(&mut grid, cfg.min_group);
     report.filled = grid.count(CellState::Inside);
     (grid, report)
+}
+
+/// Capa de placas más baja con celdas llenas (desde ahí se cuentan los pisos de ladrillo)
+fn base_layer(grid: &BrickGrid) -> Option<i32> {
+    grid.cells_in(CellState::Inside).map(|c| c[1]).min()
+}
+
+/// Ajusta la rejilla a pisos de un ladrillo (3 placas) contados desde la base: cada columna de un
+/// piso queda entera llena si tenía 2 o 3 placas llenas, y vacía si no. Una placa sola sin nada
+/// arriba ni abajo (una lámina fina) se engruesa a ladrillo para no perderla.
+/// Devuelve la rejilla (un poco más alta si hace falta) y cuántas láminas engrosó
+fn snap_to_bricks(grid: &BrickGrid) -> (BrickGrid, usize) {
+    let Some(y0) = base_layer(grid) else { return (grid.clone(), 0) };
+    let inside = |c: CellPos| grid.get(c) == CellState::Inside;
+    let floors = (grid.size[1] as i32 - y0 + 2) / 3;
+    let mut out = BrickGrid::new(grid.system, grid.origin, [grid.size[0], (y0 + floors * 3) as usize, grid.size[2]]);
+    let mut thick = 0;
+    for f in 0..floors {
+        let y = y0 + f * 3;
+        for z in 0..grid.size[2] as i32 {
+            for x in 0..grid.size[0] as i32 {
+                let n = (0..3).filter(|&k| inside([x, y + k, z])).count();
+                let lone = n == 1 && !inside([x, y - 1, z]) && !inside([x, y + 3, z]);
+                if n >= 2 || lone {
+                    thick += lone as usize;
+                    for k in 0..3 {
+                        out.set([x, y + k, z], CellState::Inside);
+                    }
+                }
+            }
+        }
+    }
+    (out, thick)
+}
+
+/// Núcleos: piezas propias grandes que llenan el centro del modelo, donde no se ve.
+///
+/// El centro son los ladrillos (columna de 3 placas, contadas desde la base) rodeados de
+/// lleno por los 8 lados de su piso y con lleno arriba; abajo también, salvo en el piso de la
+/// base. Se sacan cajas lo más grandes posible, de hasta `max_studs` de lado y `max_bricks`
+/// de alto, y al menos 2 × 2 botones y 6 ladrillos de volumen. No pisa `taken`.
+/// Cada núcleo sale como un bloque con botones arriba y encaje abajo, con `id` 0
+pub fn plan_core(grid: &BrickGrid, taken: &HashSet<CellPos>, max_studs: i32, max_bricks: i32) -> Vec<BrickPiece> {
+    let Some(y0) = base_layer(grid) else { return Vec::new() };
+    let inside = |c: CellPos| grid.get(c) == CellState::Inside;
+    // en coordenadas de ladrillo [x, piso, z]
+    let full = |b: [i32; 3]| (0..3).all(|k| inside([b[0], y0 + b[1] * 3 + k, b[2]]));
+    let floors = (grid.size[1] as i32 - y0) / 3;
+    let mut free: HashSet<[i32; 3]> = HashSet::new();
+    for f in 0..floors {
+        for z in 0..grid.size[2] as i32 {
+            for x in 0..grid.size[0] as i32 {
+                let b = [x, f, z];
+                let around = (-1..=1).all(|dx| (-1..=1).all(|dz| full([x + dx, f, z + dz])));
+                let hidden = around && full([x, f + 1, z]) && (f == 0 || full([x, f - 1, z]));
+                if hidden && (0..3).all(|k| !taken.contains(&[x, y0 + f * 3 + k, z])) {
+                    free.insert(b);
+                }
+            }
+        }
+    }
+    let max = [max_studs.max(2), max_bricks.max(1), max_studs.max(2)];
+    // la caja más grande que sale de `seed` como esquina mínima, probando en qué orden crecer
+    let grow = |seed: [i32; 3], free: &HashSet<[i32; 3]>| -> [i32; 3] {
+        let mut best = [1, 1, 1];
+        for order in [[0, 2, 1], [2, 0, 1], [0, 1, 2], [2, 1, 0], [1, 0, 2], [1, 2, 0]] {
+            let mut size = [1, 1, 1];
+            for _ in 0..2 {
+                for a in order {
+                    'axis: while size[a] < max[a] {
+                        // la tajada nueva entera debe estar libre
+                        let mut lo = seed;
+                        lo[a] += size[a];
+                        let mut dim = size;
+                        dim[a] = 1;
+                        for i in 0..dim[0] {
+                            for j in 0..dim[1] {
+                                for k in 0..dim[2] {
+                                    if !free.contains(&[lo[0] + i, lo[1] + j, lo[2] + k]) {
+                                        break 'axis;
+                                    }
+                                }
+                            }
+                        }
+                        size[a] += 1;
+                    }
+                }
+            }
+            if size[0] * size[1] * size[2] > best[0] * best[1] * best[2] {
+                best = size;
+            }
+        }
+        best
+    };
+    let mut out = Vec::new();
+    loop {
+        let mut seeds: Vec<[i32; 3]> = free.iter().copied().collect();
+        seeds.sort_unstable_by_key(|b| (b[1], b[2], b[0]));
+        let mut pick: Option<([i32; 3], [i32; 3])> = None;
+        for seed in seeds {
+            let size = grow(seed, &free);
+            if size[0] >= 2 && size[2] >= 2 && size[0] * size[1] * size[2] >= 6 && pick.is_none_or(|(_, s)| size[0] * size[1] * size[2] > s[0] * s[1] * s[2]) {
+                pick = Some((seed, size));
+            }
+        }
+        let Some((seed, size)) = pick else { break };
+        for i in 0..size[0] {
+            for j in 0..size[1] {
+                for k in 0..size[2] {
+                    free.remove(&[seed[0] + i, seed[1] + j, seed[2] + k]);
+                }
+            }
+        }
+        out.push(BrickPiece { id: 0, shape: BrickShape::block(size[0] as u32, size[2] as u32, size[1] as u32 * 3), cell: [seed[0], y0 + seed[1] * 3, seed[2]], turns: 0, color: None, locked: false });
+    }
+    out
+}
+
+/// Zona de color de cada celda llena: la del color a la vista más cercano, pasando por lo lleno.
+/// Así un ladrillo puede tomar las placas de detrás de la superficie sin juntar dos colores
+pub fn spread_zones(grid: &BrickGrid, cell_colors: &HashMap<CellPos, usize>) -> HashMap<CellPos, u16> {
+    let mut zones: HashMap<CellPos, u16> = cell_colors.iter().map(|(&c, &i)| (c, i as u16 + 1)).collect();
+    let mut seeds: Vec<CellPos> = zones.keys().copied().collect();
+    seeds.sort_unstable();
+    let mut queue: VecDeque<CellPos> = seeds.into();
+    while let Some(c) = queue.pop_front() {
+        let z = zones[&c];
+        for d in [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]] {
+            let n = [c[0] + d[0], c[1] + d[1], c[2] + d[2]];
+            if grid.get(n) == CellState::Inside && !zones.contains_key(&n) {
+                zones.insert(n, z);
+                queue.push_back(n);
+            }
+        }
+    }
+    zones
 }
 
 /// Quita migas: grupos sueltos de menos de `min_group` celdas (se conserva siempre el
@@ -400,5 +549,35 @@ mod tests {
             flat.set(c, CellState::Inside);
         }
         assert!(plan_slopes(&flat, &HashMap::new(), &HashSet::new()).is_empty());
+    }
+
+    #[test]
+    fn bricks_only_snaps_floors_and_core_fills_the_middle() {
+        // caja de 8 × 8 botones y 13 placas: queda en 4 pisos (la placa suelta de arriba se va)
+        let mut g = BrickGrid::new(BrickSystem::standard(), [0.0; 3], [8, 13, 8]);
+        for i in 0..g.cells.len() {
+            g.cells[i] = CellState::Inside;
+        }
+        let (s, thick) = snap_to_bricks(&g);
+        assert_eq!((s.count(CellState::Inside), thick), (8 * 8 * 12, 0));
+        // el centro: 6 × 6 botones, pisos 0 a 2 (el de arriba queda de techo)
+        let core = plan_core(&s, &HashSet::new(), 10, 6);
+        assert_eq!(core.len(), 1, "{core:?}");
+        assert_eq!((core[0].shape.studs, core[0].shape.plates, core[0].cell), ([6, 6], 9, [1, 0, 1]));
+        // con tope de tamaño salen varios, sin pisarse
+        let small = plan_core(&s, &HashSet::new(), 4, 2);
+        let cells: Vec<CellPos> = small.iter().flat_map(|p| p.cells().collect::<Vec<_>>()).collect();
+        assert!(small.len() > 1 && cells.len() == cells.iter().collect::<HashSet<_>>().len());
+        assert!(small.iter().all(|p| p.shape.studs[0] <= 4 && p.shape.studs[1] <= 4 && p.shape.plates <= 6));
+        // una lámina de una placa se engruesa
+        let mut thin = BrickGrid::new(BrickSystem::standard(), [0.0; 3], [2, 6, 1]);
+        for c in [[0, 0, 0], [0, 1, 0], [0, 2, 0], [0, 4, 0], [1, 4, 0]] {
+            thin.set(c, CellState::Inside);
+        }
+        let (t, thick) = snap_to_bricks(&thin);
+        assert_eq!((t.count(CellState::Inside), thick), (6, 1));
+        // las zonas pasan hacia adentro
+        let z = spread_zones(&s, &HashMap::from([([0, 0, 0], 2usize)]));
+        assert!(z.len() == s.count(CellState::Inside) && z.values().all(|&v| v == 3));
     }
 }

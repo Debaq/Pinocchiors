@@ -336,4 +336,9 @@ export const en_bricks: Record<string, string> = {
   "Instructivo guardado: {n} páginas": "Instructions saved: {n} pages",
   "Cuadernillo como el de un set: portada, lista de piezas con dibujo y un paso por página": "A booklet like a boxed set's: cover, parts list with drawings and one step per page",
   "Guardar instructivo (PDF)": "Save instructions (PDF)",
+  "Solo ladrillos de alto completo": "Full-height bricks only",
+  "La forma se ajusta a pisos de un ladrillo y las placas solo se usan para trabar: muchas menos piezas y más fácil de armar.": "The shape snaps to brick-high floors and plates are used only to interlock: far fewer pieces and easier to build.",
+  "Núcleos propios en el centro": "Own core pieces in the middle",
+  "El centro, que no se ve, se llena con pocas piezas grandes impresas en vez de muchos ladrillos.": "The hidden middle is filled with a few big printed pieces instead of many bricks.",
+  "{n} núcleos propios en el centro": "{n} own core pieces in the middle",
 };

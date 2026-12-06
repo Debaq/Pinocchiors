@@ -147,6 +147,10 @@ impl BrickShape {
             (BrickKind::Round, _) => "redondo",
             (BrickKind::Corner, _) => "esquina",
         };
+        // más ancha que 2 o más alta que un ladrillo: no es de catálogo, es un núcleo propio
+        if self.kind == BrickKind::Block && (a > 2 || self.plates > 3) {
+            return format!("núcleo {a}×{b}, alto {}", if self.plates % 3 == 0 { format!("{} ladrillos", self.plates / 3) } else { format!("{} placas", self.plates) });
+        }
         format!("{kind} {a}×{b}")
     }
 }

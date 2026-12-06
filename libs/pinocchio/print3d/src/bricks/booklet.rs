@@ -254,7 +254,7 @@ fn entries(model: &BrickModel, ids: &HashSet<u32>, cfg: &BookletConfig) -> Vec<E
     }
     let mut out: Vec<Entry> = groups
         .into_iter()
-        .map(|((shape, rgb), count)| Entry { shape: Some(shape), rgb, count, label: if shape.plates == 2 || shape.plates > 3 { format!("{} ({} placas)", shape.label(), shape.plates) } else { shape.label() } })
+        .map(|((shape, rgb), count)| Entry { shape: Some(shape), rgb, count, label: if shape.plates == 2 { format!("{} ({} placas)", shape.label(), shape.plates) } else { shape.label() } })
         .collect();
     out.sort_by(|a, b| b.count.cmp(&a.count));
     for p in model.shell.iter().filter(|p| ids.contains(&p.id)) {

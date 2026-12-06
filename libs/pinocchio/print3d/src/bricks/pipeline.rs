@@ -16,7 +16,7 @@ use pinocchio_math::Real;
 use pinocchio_mesh::Mesh;
 use serde::{Deserialize, Serialize};
 
-use super::blocks::{BlocksConfig, BlocksReport, block_colors, block_grid, plan_slopes};
+use super::blocks::{BlocksConfig, BlocksReport, block_colors, block_grid, plan_core, plan_slopes, spread_zones};
 use super::colors::{BrickPalette, ColorOverrides, PieceColor, SurfaceColors, apply_colors_with, cell_colors_with, color_shell_with};
 use super::layout::{LayoutConfig, LayoutReport, layout_interior};
 use super::shell::{LockedShell, ShellConfig, ShellPlan, ShellReport, assembly_order, build_shell_with, plan_shell_locked, prepare_grid};
@@ -180,7 +180,24 @@ fn plan_blocks(mesh: &Mesh, surface: Option<&SurfaceColors>, job: &BrickJob) -> 
     let (locked, stale) = usable_locked(&grid, &job.layout.locked);
     let mut layout_cfg = LayoutConfig { locked, ..job.layout.clone() };
     layout_cfg.reserved.extend(stale.iter().copied());
-    layout_cfg.zones = cell_colors.iter().map(|(&c, &i)| (c, i as u16 + 1)).collect();
+    layout_cfg.zones = spread_zones(&grid, &cell_colors);
+    // Con `bricks_only` la rejilla ya viene en pisos de ladrillo: el reparto pone ladrillos y solo usa
+    // placas donde hacen falta para trabar
+    layout_cfg.tall_first = job.blocks.bricks_only;
+    // Núcleos: piezas propias grandes en el centro. Quedan si el armado sigue trabado
+    const FIRST_TEMP: u32 = u32::MAX - 2_000_000;
+    if job.blocks.core {
+        let taken: HashSet<CellPos> = layout_cfg.locked.iter().flat_map(|p| p.cells().collect::<Vec<_>>()).collect();
+        let core = plan_core(&grid, &taken, CORE_MAX_STUDS, CORE_MAX_BRICKS);
+        if !core.is_empty() {
+            let mut cfg = layout_cfg.clone();
+            cfg.locked.extend(core.iter().enumerate().map(|(k, p)| BrickPiece { id: FIRST_TEMP + k as u32, ..p.clone() }));
+            if layout_interior(&grid, &cfg).is_ok_and(|(_, r)| r.loose_groups == 0) {
+                blocks.cores = core.len();
+                layout_cfg = cfg;
+            }
+        }
+    }
     // Pendientes en los escalones: van como piezas ya puestas y el reparto llena el resto.
     // Si con ellas el armado queda peor trabado, se hace sin ellas
     let slopes = if job.blocks.slopes {
@@ -214,19 +231,20 @@ fn plan_blocks(mesh: &Mesh, surface: Option<&SurfaceColors>, job: &BrickJob) -> 
                 }
             }
         }
-        if let Some((mut pieces, report)) = best {
-            let mut next = pieces.iter().filter(|p| p.id < TEMP).map(|p| p.id).max().unwrap_or(0);
-            for p in pieces.iter_mut().filter(|p| p.id >= TEMP) {
-                next += 1;
-                while layout_cfg.reserved.contains(&next) {
-                    next += 1;
-                }
-                p.id = next;
-            }
+        if let Some((pieces, report)) = best {
             blocks.slopes = kept.len();
             interior = pieces;
             layout = report;
         }
+    }
+    // números definitivos para núcleos y pendientes
+    let mut next = interior.iter().filter(|p| p.id < FIRST_TEMP).map(|p| p.id).max().unwrap_or(0);
+    for p in interior.iter_mut().filter(|p| p.id >= FIRST_TEMP) {
+        next += 1;
+        while layout_cfg.reserved.contains(&next) {
+            next += 1;
+        }
+        p.id = next;
     }
     if !job.palette.colors.is_empty() {
         let rgb = |i: usize| job.palette.colors.get(i).map(|c| c.rgb);
@@ -341,10 +359,11 @@ pub fn size_options(mesh: &Mesh, job: &BrickJob, widths: &[u32]) -> Result<Vec<S
         let (mut wrong, mut lo, mut hi) = (0.0, [i32::MAX; 3], [i32::MIN; 3]);
         for (i, &state) in grid.cells.iter().enumerate() {
             let filled = state == CellState::Inside;
-            let fill = match border.cells[i] {
-                CellState::Inside => 1.0,
-                CellState::Border => fills[i] as Real,
-                CellState::Outside => 0.0,
+            // la rejilla de bloques puede ser un poco más alta que la del borde
+            let fill = match border.index(grid.pos(i)) {
+                Some(j) if border.cells[j] == CellState::Inside => 1.0,
+                Some(j) if border.cells[j] == CellState::Border => fills[j] as Real,
+                _ => 0.0,
             };
             wrong += if filled { 1.0 - fill } else { fill };
             if filled {
@@ -368,7 +387,7 @@ pub fn size_options(mesh: &Mesh, job: &BrickJob, widths: &[u32]) -> Result<Vec<S
             plates: n[1],
             size_mm: [n[0] as Real * cell[0], n[1] as Real * cell[1], n[2] as Real * cell[2]],
             cells,
-            pieces: (cells as Real / CELLS_PER_PIECE).round().max(1.0) as usize,
+            pieces: (cells as Real / if job.blocks.bricks_only { CELLS_PER_PIECE_TALL } else { CELLS_PER_PIECE }).round().max(1.0) as usize,
             likeness: (1.0 - wrong / model_cells).clamp(0.0, 1.0),
             thin_kept: report.thin_kept,
             recommended: false,
@@ -383,8 +402,14 @@ pub fn size_options(mesh: &Mesh, job: &BrickJob, widths: &[u32]) -> Result<Vec<S
     Ok(out)
 }
 
+/// Tope de un núcleo: botones de lado y ladrillos de alto (cabe en una cama chica)
+const CORE_MAX_STUDS: i32 = 10;
+const CORE_MAX_BRICKS: i32 = 6;
+
 /// Celdas por pieza que suele dar el reparto (para estimar piezas sin repartir)
 const CELLS_PER_PIECE: Real = 6.2;
+/// Lo mismo con solo ladrillos de alto completo y núcleos
+const CELLS_PER_PIECE_TALL: Real = 12.5;
 
 /// Da forma a la cáscara de un modelo ya repartido y devuelve el modelo armado
 pub fn build_bricks(mesh: &Mesh, planned: &BrickPlanned, job: &BrickJob) -> Result<(BrickModel, ShellReport)> {

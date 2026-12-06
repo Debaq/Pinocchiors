@@ -111,8 +111,10 @@ fn make_job(args: &Value) -> Result<Value, Fail> {
     if arg_bool(args, "colors") == Some(true) && job["palette"]["colors"].as_array().is_none_or(Vec::is_empty) {
         job["palette"] = serde_json::to_value(pinocchio_print3d::BrickPalette::basic()).map_err(|e| Fail::new(e.to_string()))?;
     }
-    if let Some(v) = args.get("slopes") {
-        set(&mut job, &["blocks", "slopes"], v.clone());
+    for key in ["slopes", "bricks_only", "core"] {
+        if let Some(v) = args.get(key) {
+            set(&mut job, &["blocks", key], v.clone());
+        }
     }
     if let Some(v) = args.get("min_fill") {
         set(&mut job, &["blocks", "min_fill"], v.clone());
@@ -160,6 +162,8 @@ glue them) and `blocked` ones (cannot drop straight down), stability and notes. 
             ("colors", boolean("Use the model's colors with the basic palette (default false = one color)"), false),
             ("min_fill", number_in("Blocks: how full a surface cell must be to get a piece, 0-1 (default 0.5; lower = fatter model)", 0.05, 0.95), false),
             ("slopes", boolean("Blocks: put slope bricks on the steps so curves look less like stairs (default true)"), false),
+            ("bricks_only", boolean("Blocks: full-height bricks only, the shape snaps to brick floors and plates are used only to interlock; far fewer pieces (default true)"), false),
+            ("core", boolean("Blocks: fill the hidden middle with a few big own pieces (cores, printed) instead of many bricks (default true)"), false),
             ("height_plates", integer("Final height in plates (3 plates = 1 brick)", 1), false),
             ("height_mm", number_in("Final height in mm", 1.0, 5000.0), false),
             ("width_studs", integer("Final width in studs (the larger of X and Z)", 1), false),
@@ -229,8 +233,9 @@ fn plan(ctx: &Ctx, args: &Value) -> Result<Output, Fail> {
         if r["mode"] == "blocks" {
             let q = &r["quality"];
             format!(
-                "Blocks: {} catalogue pieces ({} slopes), no custom shell. Quality: {}; {:.0}% are 1x1 plates; built volume {:.0}% of the model.",
+                "Blocks: {} pieces ({} big own core pieces, {} slopes), no custom shell. Quality: {}; {:.0}% are 1x1 plates; built volume {:.0}% of the model.",
                 r["interior_pieces"],
+                r["blocks"]["cores"],
                 r["blocks"]["slopes"],
                 if q["ok"] == true { "OK" } else { "needs work" },
                 f(&q["tiny_share"]) * 100.0,

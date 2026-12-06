@@ -373,6 +373,15 @@ L5 (la parte más difícil) → L7 → L8 → L6 → L9 → L10 → L11.
   80 páginas, 6 MB. Las piezas escondidas toman el color que más se ve (no suman un
   color a la compra). Falta de B6: nombres de piezas traducidos en el PDF, dibujo real
   de la pendiente, lista en formato de tiendas, renders de catálogo.
+- 2026-12-06 (corrección del usuario: «muchas placas y demasiadas piezas; debió hacer
+  piezas propias centrales para el volumen»): por defecto en el modo de bloques
+  `bricks_only` (la rejilla se ajusta a pisos de un ladrillo, `snap_to_bricks`; el
+  reparto pone primero ladrillos de alto completo, `LayoutConfig.tall_first`, y placas
+  solo para trabar) y `core` (`plan_core`: cajas grandes propias en el centro que no se
+  ve, hasta 10 botones de lado y 6 ladrillos de alto, con botones arriba y encaje abajo).
+  Las zonas de color ahora pasan hacia adentro (`spread_zones`): antes el color obligaba
+  a poner una placa en toda la superficie. Elefante a 33 botones: de 1170 a 602 piezas,
+  20 núcleos, 76 pendientes, 6 % de placas 1×1, calidad OK.
 
 ## Pendiente
 
