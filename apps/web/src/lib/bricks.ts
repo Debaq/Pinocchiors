@@ -89,6 +89,9 @@ export interface Hollow {
   wall_studs: number;
   floor_plates: number;
   column_every: number;
+  /** Un nivel de vigas cada tantos ladrillos de alto (0 = sin vigas) */
+  beam_every?: number;
+  beam_plates?: number;
 }
 
 export type BrickGrip = "soft" | "normal" | "firm";
@@ -100,6 +103,8 @@ export interface BrickFit {
   base_chamfer: number;
   forgiving: boolean;
   grip: BrickGrip;
+  /** Holgura de más de los huecos redondos de la cáscara */
+  round_extra?: number;
 }
 
 export interface PaletteColor {
@@ -109,7 +114,7 @@ export interface PaletteColor {
 
 export interface BrickJob {
   grid: { system: BrickSystem; offset: [number, number]; border_min_fill: number };
-  layout: { allowed: BrickShape[]; hollow: Hollow | null; locked: BrickPiece[] };
+  layout: { allowed: BrickShape[]; hollow: Hollow | null; locked: BrickPiece[]; apply_reinforcements?: boolean };
   shell: { band_plates: number; max_studs: number; min_grip: number; joint_gap: number; round_socket_extra: number; stud_margin: number };
   fit: BrickFit;
   palette: { colors: PaletteColor[] };
@@ -129,8 +134,8 @@ export const BRICK_SIZES: [number, number][] = [
 export const shapesFor = (sizes: [number, number][]): BrickShape[] =>
   sizes.flatMap(([a, b]) => [1, 3].map((plates): BrickShape => ({ kind: "block", studs: [a, b], plates })));
 
-export const FIT_FDM: BrickFit = { stud_clearance: 0.1, hole_comp: 0.1, contour_comp: 0, base_chamfer: 0.3, forgiving: false, grip: "normal" };
-export const FIT_RESIN: BrickFit = { stud_clearance: 0.05, hole_comp: 0, contour_comp: 0, base_chamfer: 0, forgiving: false, grip: "normal" };
+export const FIT_FDM: BrickFit = { stud_clearance: 0.1, hole_comp: 0.1, contour_comp: 0, base_chamfer: 0.3, forgiving: false, grip: "normal", round_extra: 0.05 };
+export const FIT_RESIN: BrickFit = { stud_clearance: 0.05, hole_comp: 0, contour_comp: 0, base_chamfer: 0, forgiving: false, grip: "normal", round_extra: 0.03 };
 
 /** Colores de la paleta de partida (nombres en español, se muestran con `t`) */
 export const BASIC_PALETTE: PaletteColor[] = [
@@ -198,6 +203,8 @@ export interface LayoutReport {
   loose_groups: number;
   seams: number;
   weak: number[];
+  beams?: number;
+  reinforcements?: { piece: number; kind: "fill_hollow" | "thin_model" | "glue"; cells: V3[]; studs: number }[];
   hollowed_cells: number;
   center_of_mass: V3;
   stable: boolean;
@@ -301,6 +308,23 @@ export interface ViewOptions {
   shell: boolean;
   max_layer?: number | null;
   highlight: number[];
+  /** Separación de las piezas desde el centro (0 = armado) */
+  explode?: number;
+}
+
+/** La pieza que se tocó en el visor y sus datos (`PickedPiece` del backend) */
+export interface PickedPiece {
+  id: number;
+  standard: boolean;
+  studs: [number, number] | null;
+  plates: number | null;
+  cells: number;
+  layer: number;
+  color: Rgb | null;
+  locked: boolean;
+  loose: boolean;
+  blocked: boolean;
+  retouched: boolean;
 }
 
 // ── Comandos ──
@@ -312,10 +336,12 @@ export const buildBricks = () => invoke<BuildResult>("bricks_build");
 export const partsList = () => invoke<PartsView>("bricks_parts");
 export const partsCsv = (path: string) => invoke<number>("bricks_parts_csv", { path });
 export const buildSteps = (maxPieces: number) => invoke<StepView[]>("bricks_steps", { maxPieces });
-export const makePlates = (includeStandard: boolean) => invoke<PieceList>("bricks_plates", { includeStandard });
+export const makePlates = (includeStandard: boolean, byColor = false) => invoke<PieceList>("bricks_plates", { includeStandard, byColor });
 export const fitStrip = (system: BrickSystem, resin: boolean, add: boolean) => invoke<StripView>("bricks_fit_strip", { system, resin, add });
 export const solveFit = (system: BrickSystem, resin: boolean, chosen: number, holeComp: number | null, target: CalTarget | null) =>
   invoke<SolvedFit>("bricks_solve_fit", { system, resin, chosen, holeComp, target });
+export const solveFitRound = (system: BrickSystem, resin: boolean, fit: BrickFit, chosen: number, target: CalTarget | null) =>
+  invoke<SolvedFit>("bricks_solve_fit_round", { system, resin, fit, chosen, target });
 export interface OpenedPiece {
   tab: number;
   name: string;
@@ -330,6 +356,8 @@ export interface ReturnedPiece {
 export const openPiece = (id: number, known: number | null) => invoke<OpenedPiece>("bricks_open_piece", { id, known });
 /** Revisa cómo calza la pieza retocada en la pestaña `tab` (no cambia nada) */
 export const returnPiece = (tab: number, interior: BrickPiece | null, shell: LockedShell | null) => invoke<ReturnedPiece>("bricks_return_piece", { tab, interior, shell });
+export const pieceInfo = (id: number) => invoke<PickedPiece | null>("bricks_piece_info", { id });
+export const pickPieceAt = (point: V3, normal: V3 | null, options: ViewOptions) => invoke<PickedPiece | null>("bricks_pick", { point, normal, options });
 export const viewBricks = async (options: ViewOptions): Promise<MeshData> => decodeMesh(await invoke<ArrayBuffer>("bricks_view", { options }));
 
 // ── Estado de la sesión (lo comparten el panel y el visor) ──
@@ -350,13 +378,41 @@ export interface BricksEditing {
   shell: LockedShell | null;
 }
 export const [bricksEditing, setBricksEditing] = createSignal<BricksEditing[]>([]);
-export const [bricksViewOpts, setBricksViewOpts] = createSignal<{ interior: boolean; shell: boolean; layer: number | null; highlight: number[] }>({ interior: true, shell: true, layer: null, highlight: [] });
+export const [bricksViewOpts, setBricksViewOpts] = createSignal<{ interior: boolean; shell: boolean; layer: number | null; highlight: number[]; explode: number }>({ interior: true, shell: true, layer: null, highlight: [], explode: 0 });
+/** La pieza elegida con un clic en el visor */
+export const [bricksPicked, setBricksPicked] = createSignal<PickedPiece | undefined>();
+/** Clic en el visor sobre la vista previa: elige la pieza que está ahí (`null` = el vacío: se deselecciona) y la resalta */
+export const pickBrick = async (hit: { point: V3; normal: V3 } | null) => {
+  const o = bricksViewOpts();
+  const set = (p: PickedPiece | undefined) => {
+    setBricksPicked(p);
+    setBricksViewOpts({ ...bricksViewOpts(), highlight: p ? [p.id] : [] });
+  };
+  if (!hit) return set(undefined);
+  try {
+    const p = await pickPieceAt(hit.point, hit.normal, { interior: o.interior, shell: o.shell, max_layer: o.layer, highlight: [], explode: o.explode });
+    set(p ?? undefined);
+  } catch {
+    set(undefined);
+  }
+};
+/** Pinta la pieza `id` con el color `color` (índice de la paleta) o le quita el color a mano (`null`); el panel recalcula solo */
+export const paintPiece = (id: number, color: number | null): void => {
+  const job = bricksJob();
+  const pieces = { ...job.overrides.pieces };
+  if (color === null) delete pieces[String(id)];
+  else pieces[String(id)] = color;
+  setBricksJob({ ...job, overrides: { ...job.overrides, pieces } });
+};
 /** Resumen para el panel derecho */
 export const bricksLine = () => {
   const s = bricksSummary();
   if (!s) return undefined;
   return t("{a} piezas estándar · {b} de cáscara", { a: s.interior_pieces, b: s.shell_pieces });
 };
+
+/** Se restauró un reparto guardado y falta recalcular la vista previa (el panel lo hace solo y baja la marca) */
+export const [bricksNeedsPlan, setBricksNeedsPlan] = createSignal(false);
 
 /** Lo que se guarda en el proyecto */
 export const bricksProject = () => ({ job: bricksJob(), target: bricksTarget(), editing: bricksEditing() });
@@ -380,5 +436,5 @@ export const restoreBricks = (saved: { job?: Partial<BrickJob>; target?: BrickTa
   setBricksTarget(saved?.target ?? { mode: "original", value: 12 });
   setBricksSummary(undefined);
   setBricksBuilt(undefined);
-  setBricksView(undefined);
+  setBricksView(undefined);  setBricksNeedsPlan(!!saved?.job);
 };

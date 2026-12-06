@@ -30,6 +30,8 @@ pub struct BricksState {
     pub planned: BrickPlanned,
     /// El modelo con la cáscara ya construida (después de «Crear ladrillos»)
     pub model: Option<BrickModel>,
+    /// Escala con que se repartió (para volver a repartir con el mismo tamaño)
+    pub scale: f64,
 }
 
 fn scaled_mesh(state: &AppState, scale: f64) -> Result<(Mesh, f64), String> {
@@ -203,7 +205,7 @@ pub(crate) fn bricks_plan_impl(state: &AppState, job: p3d::BrickJob, scale: f64)
         let surface = if job.palette.colors.is_empty() { None } else { surface_colors(state, k * scale.max(1e-9)) };
         let planned = p3d::plan_bricks(&mesh, surface.as_ref(), &job).map_err(|e| e.to_string())?;
         let summary = summarize(&planned, &job, scale);
-        *state.bricks.lock().unwrap() = Some(BricksState { job, k, mesh_mm: mesh, planned, model: None });
+        *state.bricks.lock().unwrap() = Some(BricksState { job, k, mesh_mm: mesh, planned, model: None, scale });
         Ok(summary)
     }
 }
@@ -224,6 +226,9 @@ pub struct ViewOptions {
     /// Piezas que se resaltan (el paso de armado)
     #[serde(default)]
     pub highlight: Vec<u32>,
+    /// Separación de las piezas desde el centro del modelo (0 = armado, 1 = el doble de abierto)
+    #[serde(default)]
+    pub explode: f64,
 }
 
 /// Seis tonos para distinguir las piezas de la cáscara sin colores
@@ -306,9 +311,15 @@ fn preview_bytes(state: &AppState, opts: &ViewOptions) -> Result<Vec<u8>, String
             return Err("No hay nada que mostrar".into());
         }
         let mut groups: HashMap<[u8; 3], Group> = HashMap::new();
+        let offsets = piece_offsets(planned, opts.explode);
         for (&cell, &id) in &owner {
             let m = planned.grid.cell_min(cell);
-            let lo = [m.x(), m.y(), m.z()];
+            let mut lo = [m.x(), m.y(), m.z()];
+            if let Some(o) = offsets.get(&id) {
+                for a in 0..3 {
+                    lo[a] += o[a];
+                }
+            }
             let group = groups.entry(tone[&id]).or_default();
             for axis in 0..3 {
                 for sign in [-1, 1] {
@@ -343,6 +354,157 @@ fn preview_bytes(state: &AppState, opts: &ViewOptions) -> Result<Vec<u8>, String
         }
         Ok(scene_mesh_data(&scene).to_bytes())
     })
+}
+
+/// Cuánto se corre cada pieza (mm) en la vista separada: crece con su distancia al centro del modelo
+/// (más en vertical, para que se vea el orden de armado por capas). Vacío sin separación.
+fn piece_offsets(planned: &BrickPlanned, explode: f64) -> HashMap<u32, [f64; 3]> {
+    let mut out = HashMap::new();
+    if explode <= 0.0 {
+        return out;
+    }
+    let mut cents: Vec<(u32, [f64; 3])> = Vec::new();
+    let mut centroid = |id: u32, cells: &mut dyn Iterator<Item = CellPos>| {
+        let (mut sum, mut n) = ([0.0; 3], 0.0);
+        for c in cells {
+            let m = planned.grid.cell_center(c);
+            sum[0] += m.x();
+            sum[1] += m.y();
+            sum[2] += m.z();
+            n += 1.0;
+        }
+        if n > 0.0 {
+            cents.push((id, [sum[0] / n, sum[1] / n, sum[2] / n]));
+        }
+    };
+    for p in &planned.interior {
+        centroid(p.id, &mut p.cells());
+    }
+    for d in &planned.plan.pieces {
+        centroid(d.id, &mut d.cells.iter().chain(&d.slivers).copied());
+    }
+    if cents.is_empty() {
+        return out;
+    }
+    let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
+    for (_, c) in &cents {
+        for a in 0..3 {
+            lo[a] = lo[a].min(c[a]);
+            hi[a] = hi[a].max(c[a]);
+        }
+    }
+    let mid = [(lo[0] + hi[0]) * 0.5, (lo[1] + hi[1]) * 0.5, (lo[2] + hi[2]) * 0.5];
+    const WEIGHT: [f64; 3] = [1.0, 1.6, 1.0];
+    for (id, c) in cents {
+        out.insert(id, [0, 1, 2].map(|a| explode * (c[a] - mid[a]) * WEIGHT[a]));
+    }
+    out
+}
+
+/// La pieza que se tocó en el visor y sus datos
+#[derive(Debug, Clone, Serialize)]
+pub struct PickedPiece {
+    pub id: u32,
+    /// Ladrillo estándar del interior (si no, pieza a medida de la cáscara)
+    pub standard: bool,
+    /// Botones (ancho × largo) de un ladrillo estándar
+    pub studs: Option<[u32; 2]>,
+    /// Alto en placas de un ladrillo estándar
+    pub plates: Option<u32>,
+    pub cells: usize,
+    /// Capa (de placas, desde 0) de su celda más baja
+    pub layer: i32,
+    pub color: Option<[u8; 3]>,
+    pub locked: bool,
+    pub loose: bool,
+    pub blocked: bool,
+    pub retouched: bool,
+}
+
+fn piece_info(st: &BricksState, id: u32) -> Option<PickedPiece> {
+    let pl = &st.planned;
+    let retouched = st.job.retouched.iter().any(|r| r.id == id);
+    if let Some(p) = pl.interior.iter().find(|p| p.id == id) {
+        let cells: Vec<CellPos> = p.cells().collect();
+        return Some(PickedPiece {
+            id,
+            standard: true,
+            studs: Some(p.shape.studs),
+            plates: Some(p.shape.plates),
+            cells: cells.len(),
+            layer: cells.iter().map(|c| c[1]).min().unwrap_or(0),
+            color: p.color.or((!st.job.palette.colors.is_empty()).then_some(st.job.interior_color)),
+            locked: p.locked,
+            loose: false,
+            blocked: false,
+            retouched,
+        });
+    }
+    let (i, d) = pl.plan.pieces.iter().enumerate().find(|(_, d)| d.id == id)?;
+    let color = pl.piece_colors.iter().find(|c| c.id == id).and_then(|c| st.job.palette.colors.get(c.color)).map(|c| c.rgb).or_else(|| {
+        st.job.palette.colors.is_empty().then_some(SHELL_TONES[i % SHELL_TONES.len()])
+    });
+    Some(PickedPiece {
+        id,
+        standard: false,
+        studs: None,
+        plates: None,
+        cells: d.cells.len() + d.slivers.len(),
+        layer: d.cells.iter().chain(&d.slivers).map(|c| c[1]).min().unwrap_or(0),
+        color,
+        locked: st.job.shell_locked.iter().any(|l| l.id == id),
+        loose: pl.plan.loose.contains(&id),
+        blocked: pl.plan.blocked.contains(&id),
+        retouched,
+    })
+}
+
+/// Qué pieza hay en un punto de la superficie de la vista previa (`point`, en la escena; `normal`
+/// es la de la cara tocada, para entrar un poco hacia adentro; `explode` la separación con que se
+/// dibuja). Usa el reparto guardado: las celdas de cada pieza, corridas lo mismo que en la vista.
+pub(crate) fn bricks_pick_impl(state: &AppState, point: [f64; 3], normal: Option<[f64; 3]>, options: &ViewOptions) -> Result<Option<PickedPiece>, String> {
+    with_state(state, |st| {
+        let pl = &st.planned;
+        let cs = pl.grid.system.cell_size();
+        let eps = 0.02 * cs[0].min(cs[1]).min(cs[2]);
+        let n = normal.unwrap_or([0.0; 3]);
+        let q = [0, 1, 2].map(|a| point[a] * st.k - n[a] * eps);
+        let offsets = piece_offsets(pl, options.explode);
+        let layer_ok = |c: &CellPos| options.max_layer.is_none_or(|m| c[1] <= m);
+        let hit = |id: u32, cells: &mut dyn Iterator<Item = CellPos>| {
+            let o = offsets.get(&id).copied().unwrap_or([0.0; 3]);
+            let cell = [0, 1, 2].map(|a| ((q[a] - o[a] - pl.grid.origin[a]) / cs[a]).floor() as i32);
+            for c in cells {
+                if c == cell && layer_ok(&c) {
+                    return true;
+                }
+            }
+            false
+        };
+        if options.interior
+            && let Some(p) = pl.interior.iter().find(|p| hit(p.id, &mut p.cells()))
+        {
+            return Ok(piece_info(st, p.id));
+        }
+        if options.shell
+            && let Some(d) = pl.plan.pieces.iter().find(|d| hit(d.id, &mut d.cells.iter().chain(&d.slivers).copied()))
+        {
+            return Ok(piece_info(st, d.id));
+        }
+        Ok(None)
+    })
+}
+
+/// Los datos de una pieza por su número
+#[tauri::command]
+pub async fn bricks_piece_info(app: AppHandle, id: u32) -> Result<Option<PickedPiece>, String> {
+    in_background(app, move |state| with_state(state, |st| Ok(piece_info(st, id)))).await
+}
+
+/// Qué pieza se tocó en el visor (`None`: se tocó el vacío)
+#[tauri::command]
+pub async fn bricks_pick(app: AppHandle, point: [f64; 3], normal: Option<[f64; 3]>, options: ViewOptions) -> Result<Option<PickedPiece>, String> {
+    in_background(app, move |state| bricks_pick_impl(state, point, normal, &options)).await
 }
 
 /// La vista previa para el visor (en la escena): interior y cáscara por piezas, con color
@@ -420,6 +582,44 @@ fn build_pieces(model: &BrickModel, fit: &BrickFit, k: f64, standard: bool, shel
     Ok(out)
 }
 
+/// Anota en cada pieza el nombre de su color (si la paleta lo tiene) y, con `by_color`, las deja juntas por color
+/// (el número de armado manda dentro de cada color); así las placas y la lista de piezas salen agrupadas por color.
+fn tag_colors(pieces: &mut Vec<p3d::LabeledPiece>, model: &BrickModel, palette: &p3d::BrickPalette, by_color: bool) {
+    if palette.colors.is_empty() {
+        return;
+    }
+    let mut color_of: HashMap<u32, [u8; 3]> = HashMap::new();
+    for p in &model.interior {
+        if let Some(c) = p.color {
+            color_of.insert(p.id, c);
+        }
+    }
+    for p in &model.shell {
+        if let Some(c) = p.color {
+            color_of.insert(p.id, c);
+        }
+    }
+    let index_of = |c: [u8; 3]| palette.colors.iter().position(|pc| pc.rgb == c);
+    let id_of = |label: &str| label.split(' ').next().and_then(|n| n.parse::<u32>().ok());
+    for p in pieces.iter_mut() {
+        if let Some(c) = id_of(&p.label).and_then(|id| color_of.get(&id).copied()) {
+            if let Some(i) = index_of(c) {
+                p.label = format!("{} · {}", p.label, palette.colors[i].name);
+            }
+        }
+    }
+    if by_color {
+        let key = |p: &p3d::LabeledPiece| {
+            let ci = id_of(&p.label).and_then(|id| color_of.get(&id).copied()).and_then(index_of).unwrap_or(usize::MAX);
+            (ci, id_of(&p.label).unwrap_or(u32::MAX))
+        };
+        pieces.sort_by_key(|p| key(p));
+        for (i, p) in pieces.iter_mut().enumerate() {
+            p.id = i;
+        }
+    }
+}
+
 /// Deja las piezas en el estado como las de Fabricar; los ladrillos estándar van con los botones arriba
 fn install_pieces(state: &AppState, pieces: Vec<p3d::LabeledPiece>) -> SubdivideResultInfo {
     let k = mm_per_unit(state);
@@ -432,11 +632,31 @@ fn install_pieces(state: &AppState, pieces: Vec<p3d::LabeledPiece>) -> Subdivide
         })
         .collect();
     // Los botones de un ladrillo estándar van hacia arriba (Z arriba al imprimir); la cáscara se orienta sola
-    let ups = pieces.iter().map(|p| (!p.label.ends_with("cáscara")).then_some([0.0, 0.0, 1.0])).collect();
+    let ups = pieces.iter().map(|p| (!p.label.contains("cáscara")).then_some([0.0, 0.0, 1.0])).collect();
     *state.articulated_rig.lock().unwrap() = Some(crate::articulated::ArticulatedRig::only_ups(&pieces, ups));
     *state.print3d_pieces_plain.lock().unwrap() = Some(pieces.clone());
     *state.print3d_pieces.lock().unwrap() = Some(pieces);
     SubdivideResultInfo { piece_count: infos.len(), pieces: infos }
+}
+
+/// Graba el número de armado en una cara escondida de cada pieza de la cáscara (las estándar son
+/// intercambiables: se reconocen por su forma). Devuelve cuántas quedaron sin número.
+fn engrave_numbers(model: &mut BrickModel, retouched: &HashMap<u32, Mesh>) -> usize {
+    let mut occupied: std::collections::HashSet<p3d::CellPos> = model.interior.iter().flat_map(|p| p.cells()).collect();
+    occupied.extend(model.shell.iter().flat_map(|p| p.cells.iter().copied()));
+    let cfg = p3d::EngraveConfig::default();
+    let grid = model.grid.clone();
+    let mut missing = 0;
+    for p in model.shell.iter_mut() {
+        if p.mesh.vertices.is_empty() || retouched.contains_key(&p.id) {
+            continue;
+        }
+        match p3d::engrave_shell_number(p, &grid, &occupied, &cfg) {
+            Ok(Some(m)) => p.mesh = m,
+            _ => missing += 1,
+        }
+    }
+    missing
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -459,7 +679,11 @@ pub(crate) fn bricks_build_impl(state: &AppState) -> Result<BuildResult, String>
     {
         let (mesh, planned, job, k) = with_state(state, |st| Ok((st.mesh_mm.clone(), st.planned.clone(), st.job.clone(), st.k)))?;
         let (retouched, mut notes) = retouched_meshes(state, &job);
-        let (model, report) = p3d::build_bricks_with(&mesh, &planned, &job, &retouched).map_err(|e| e.to_string())?;
+        let (mut model, report) = p3d::build_bricks_with(&mesh, &planned, &job, &retouched).map_err(|e| e.to_string())?;
+        let unnumbered = engrave_numbers(&mut model, &retouched);
+        if unnumbered > 0 {
+            notes.push(format!("{unnumbered} piezas de la cáscara quedaron sin número grabado (no hay cara escondida donde quepa)"));
+        }
         if report.empty > 0 {
             notes.push(format!("{} piezas de la cáscara quedaron sin material", report.empty));
         }
@@ -470,7 +694,8 @@ pub(crate) fn bricks_build_impl(state: &AppState) -> Result<BuildResult, String>
             notes.push(format!("{} piezas de la cáscara salieron en más de un pedazo", report.fragmented.len()));
         }
         let colors = if job.palette.colors.is_empty() { Vec::new() } else { p3d::color_usage(&model, &job.palette) };
-        let pieces = build_pieces(&model, &job.fit, k, true, true, &retouched)?;
+        let mut pieces = build_pieces(&model, &job.fit, k, true, true, &retouched)?;
+        tag_colors(&mut pieces, &model, &job.palette, false);
         let info = install_pieces(state, pieces);
         if let Some(st) = state.bricks.lock().unwrap().as_mut() {
             st.model = Some(model);
@@ -481,16 +706,22 @@ pub(crate) fn bricks_build_impl(state: &AppState) -> Result<BuildResult, String>
 
 /// Cambia las piezas de Fabricar para imprimir: con o sin los ladrillos estándar (si se compran, solo la cáscara)
 #[tauri::command]
-pub async fn bricks_plates(app: AppHandle, include_standard: bool) -> Result<SubdivideResultInfo, String> {
-    in_background(app, move |state| bricks_plates_impl(state, include_standard)).await
+pub async fn bricks_plates(app: AppHandle, include_standard: bool, by_color: Option<bool>) -> Result<SubdivideResultInfo, String> {
+    in_background(app, move |state| bricks_plates_colored_impl(state, include_standard, by_color.unwrap_or(false))).await
 }
 
 /// Lo mismo que el comando, para el conector con IA
 pub(crate) fn bricks_plates_impl(state: &AppState, include_standard: bool) -> Result<SubdivideResultInfo, String> {
+    bricks_plates_colored_impl(state, include_standard, false)
+}
+
+/// Como `bricks_plates_impl`; con `by_color` las piezas quedan juntas por color (y con su nombre en la etiqueta)
+pub(crate) fn bricks_plates_colored_impl(state: &AppState, include_standard: bool, by_color: bool) -> Result<SubdivideResultInfo, String> {
     {
         let (model, job, k) = with_state(state, |st| Ok((st.model.clone().ok_or("Primero crea los ladrillos")?, st.job.clone(), st.k)))?;
         let (retouched, _) = retouched_meshes(state, &job);
-        let pieces = build_pieces(&model, &job.fit, k, include_standard, true, &retouched)?;
+        let mut pieces = build_pieces(&model, &job.fit, k, include_standard, true, &retouched)?;
+        tag_colors(&mut pieces, &model, &job.palette, by_color);
         if pieces.is_empty() {
             return Err("No hay piezas para imprimir".into());
         }
@@ -588,7 +819,12 @@ fn shell_piece_mesh(st: &BricksState, id: u32) -> Result<Mesh, String> {
 /// Las dos quedan en su lugar del modelo (mm, Z arriba).
 #[tauri::command]
 pub async fn bricks_open_piece(app: AppHandle, id: u32, known: Option<cad_model::TabId>) -> Result<OpenedPiece, String> {
-    in_background(app, move |state| {
+    in_background(app, move |state| bricks_open_piece_impl(state, id, known)).await
+}
+
+/// Lo mismo que el comando, para el conector con IA
+pub(crate) fn bricks_open_piece_impl(state: &AppState, id: u32, known: Option<cad_model::TabId>) -> Result<OpenedPiece, String> {
+    {
         let (doc, interior, shell) = with_state(state, |st| {
             let pl = &st.planned;
             let mut doc = cad_model::Document::new();
@@ -639,8 +875,7 @@ pub async fn bricks_open_piece(app: AppHandle, id: u32, known: Option<cad_model:
             None => crate::cad::add_design_tab(state, &name, doc)?,
         };
         Ok(OpenedPiece { tab, name, interior, shell })
-    })
-    .await
+    }
 }
 
 /// Cómo calza una pieza retocada al devolverla
@@ -657,7 +892,12 @@ pub struct ReturnedPiece {
 /// `retouched` con la pestaña).
 #[tauri::command]
 pub async fn bricks_return_piece(app: AppHandle, tab: cad_model::TabId, interior: Option<BrickPiece>, shell: Option<p3d::LockedShell>) -> Result<ReturnedPiece, String> {
-    in_background(app, move |state| {
+    in_background(app, move |state| bricks_return_piece_impl(state, tab, interior, shell)).await
+}
+
+/// Lo mismo que el comando, para el conector con IA
+pub(crate) fn bricks_return_piece_impl(state: &AppState, tab: cad_model::TabId, interior: Option<BrickPiece>, shell: Option<p3d::LockedShell>) -> Result<ReturnedPiece, String> {
+    {
         let mesh = crate::cad::tab_mesh_y_up(state, tab)?;
         if mesh.num_faces() == 0 {
             return Err("La pieza quedó vacía en Diseñar".into());
@@ -748,8 +988,48 @@ pub async fn bricks_return_piece(app: AppHandle, tab: cad_model::TabId, interior
             }
             Ok(ReturnedPiece { check, warnings })
         })
+    }
+}
+
+/// La pieza `id` tal como está en el reparto de ahora: la que se pasa a `bricks_return_piece`
+fn piece_as_opened(state: &AppState, id: u32) -> Result<(Option<BrickPiece>, Option<p3d::LockedShell>), String> {
+    with_state(state, |st| {
+        if let Some(p) = st.planned.interior.iter().find(|p| p.id == id) {
+            return Ok((Some(BrickPiece { locked: true, ..p.clone() }), None));
+        }
+        let lk = p3d::LockedShell::from_plan(&st.planned.plan, id).ok_or_else(|| format!("No hay una pieza {id} en el modelo de ladrillos"))?;
+        Ok((None, Some(lk)))
     })
-    .await
+}
+
+/// Devuelve al modelo la pieza `id` retocada en la pestaña `tab` y la deja fijada (lo que hace el
+/// panel con «Devolver al modelo»): revisa cómo calza, la fija en el reparto guardado y lo vuelve
+/// a repartir con la misma escala. Los ladrillos creados antes se pierden: hay que crearlos otra vez.
+pub(crate) fn bricks_fix_piece_impl(state: &AppState, id: u32, tab: cad_model::TabId) -> Result<ReturnedPiece, String> {
+    let (interior, shell) = piece_as_opened(state, id)?;
+    let r = bricks_return_piece_impl(state, tab, interior.clone(), shell.clone())?;
+    let (mut job, scale) = with_state(state, |st| Ok((st.job.clone(), st.scale)))?;
+    job.layout.locked.retain(|p| p.id != id);
+    job.shell_locked.retain(|p| p.id != id);
+    job.retouched.retain(|x| x.id != id);
+    if let Some(p) = interior {
+        job.layout.locked.push(p);
+    }
+    if let Some(s) = shell {
+        job.shell_locked.push(s);
+    }
+    job.retouched.push(p3d::Retouched { id, source: tab as _ });
+    bricks_plan_impl(state, job, scale)?;
+    Ok(r)
+}
+
+/// Suelta la pieza `id`: vuelve a armarse sola (lo retocado deja de usarse) y se reparte otra vez
+pub(crate) fn bricks_release_piece_impl(state: &AppState, id: u32) -> Result<PlanSummary, String> {
+    let (mut job, scale) = with_state(state, |st| Ok((st.job.clone(), st.scale)))?;
+    job.layout.locked.retain(|p| p.id != id);
+    job.shell_locked.retain(|p| p.id != id);
+    job.retouched.retain(|x| x.id != id);
+    bricks_plan_impl(state, job, scale)
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -907,6 +1187,24 @@ pub(crate) fn bricks_fit_strip_impl(state: &AppState, system: BrickSystem, resin
         *state.print3d_pieces.lock().unwrap() = Some(pieces);
         Ok(StripView { positions, pieces: Some(SubdivideResultInfo { piece_count: infos.len(), pieces: infos }) })
     }
+}
+
+/// El ajuste que sale de la posición de la tira de huecos redondos (los de la cáscara) que calzó;
+/// con `target` queda guardado junto al encaje de esa impresora y filamento
+#[tauri::command]
+pub async fn bricks_solve_fit_round(app: AppHandle, system: BrickSystem, resin: bool, fit: BrickFit, chosen: usize, target: Option<crate::calibrations::CalTarget>) -> Result<SolvedFit, String> {
+    in_background(app, move |state| bricks_solve_fit_round_impl(state, system, resin, fit, chosen, target)).await
+}
+
+/// Lo mismo que el comando, para el conector con IA
+pub(crate) fn bricks_solve_fit_round_impl(_state: &AppState, system: BrickSystem, resin: bool, fit: BrickFit, chosen: usize, target: Option<crate::calibrations::CalTarget>) -> Result<SolvedFit, String> {
+    let cfg = strip_config(system, resin);
+    let fit = p3d::solve_fit_round(&cfg, &fit, chosen).map_err(|e| e.to_string())?;
+    let saved = match target {
+        Some(t) if !t.printer_id.trim().is_empty() && !t.filament.trim().is_empty() => crate::calibrations::set_value(&t, "brick_round_extra", fit.round_extra, "brick_fit", "").is_ok(),
+        _ => false,
+    };
+    Ok(SolvedFit { fit, saved })
 }
 
 #[derive(Debug, Clone, Serialize)]

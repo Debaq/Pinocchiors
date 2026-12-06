@@ -89,8 +89,8 @@ pub struct ShellConfig {
     /// Junta entre piezas, por lado (mm; no crece con el tamaño del sistema).
     /// Más chica deja el modelo liso; más grande deja las líneas a la vista.
     pub joint_gap: Real,
-    /// Holgura de más (en diámetro) de los huecos redondos de la cáscara, que
-    /// ceden menos que el hueco de paredes finas de un ladrillo
+    /// Sin uso: la holgura de los huecos redondos ahora se mide con la tira de
+    /// prueba y vive en [`BrickFit::round_extra`]. Se conserva para leer proyectos guardados.
     pub round_socket_extra: Real,
     /// Material mínimo alrededor de un botón, en mm del sistema estándar
     pub stud_margin: Real,
@@ -1023,7 +1023,7 @@ pub fn build_shell_with(
         sockets_of.entry(l.upper).or_default().push(l.cell);
     }
     let (peg_r, peg_len) = side_peg(system);
-    let hole_r = peg_r + (fit.socket_extra() + cfg.round_socket_extra) * 0.5;
+    let hole_r = peg_r + fit.round_socket_extra() * 0.5;
     // Espiga o agujero: un cilindro acostado desde `from` hasta `to` a lo largo de `dir`, medido desde la cara
     let side_cyl = |l: &SideLink, r: Real, from: Real, to: Real| {
         let m = grid.cell_center(l.cell);
@@ -1037,7 +1037,7 @@ pub fn build_shell_with(
     let reach = (0..3).map(|a| grid.size[a] as Real * size[a] + 4.0 * size[a]).fold(0.0, Real::max);
     let mut slabs: HashMap<i32, Manifold> = HashMap::new();
     let stud_r = fit.stud_diameter(system) * 0.5;
-    let socket_r = (system.stud_diameter + fit.socket_extra() + cfg.round_socket_extra) * 0.5;
+    let socket_r = (system.stud_diameter + fit.round_socket_extra()) * 0.5;
     let crumb = 0.02 * size[0] * size[1] * size[2];
 
     let mut out = Vec::with_capacity(plan.pieces.len());

@@ -15,7 +15,7 @@ use crate::calibrations::CalTarget;
 use crate::mcp::schema::{array, boolean, integer, number_in, object, one_of, string, Prop};
 use pinocchio_print3d::{BrickFit, BrickJob, BrickSystem};
 
-pub const TOOLS: &[Tool] = &[PLAN, BUILD, PARTS, PARTS_CSV, STEPS, PLATES, FIT_STRIP, FIT_SAVE];
+pub const TOOLS: &[Tool] = &[PLAN, BUILD, PARTS, PARTS_CSV, STEPS, PLATES, FIT_STRIP, FIT_SAVE, PIECE_OPEN, PIECE_RETURN, PIECE_RELEASE];
 
 const PLAN_FIRST: &str = "run `print_bricks_plan` first (it splits the active model into bricks)";
 
@@ -477,4 +477,84 @@ fn fit_save(ctx: &Ctx, args: &Value) -> Result<Output, Fail> {
     }
     text += " Use it with `print_bricks_plan` {\"stud_clearance\": ...}.";
     Ok(Output::new(text, r))
+}
+
+// ─── Retocar piezas ─────────────────────────────────────────────────────────
+
+const PIECE_OPEN: Tool = Tool {
+    name: "print_bricks_piece_open",
+    title: "Open a brick piece to touch it up",
+    description: "After `print_bricks_plan` (and `print_bricks_build` to see the real shell shape): opens piece number \
+`piece` in a new design tab so it can be edited with the design tools (sketches, cuts, holes...). A standard brick \
+arrives as the library brick with its measures and the model's fit; a shell piece arrives as a mesh to design over. \
+Both sit in their place of the model (mm, Z up). Piece numbers come from `print_bricks_parts` and `print_bricks_steps`. \
+Returns the `tab` id (use it with `cad_tab_activate`, then the design tools) and what the piece is. When done, give it \
+back with `print_bricks_piece_return`. Example: {\"piece\": 12}.",
+    input: || object(&[("piece", integer("Piece number", 1), true), ("tab", integer("A design tab already opened for this piece (to reuse it)", 0), false)]),
+    effect: Effect::Change,
+    run: piece_open,
+};
+
+fn piece_number(args: &Value) -> Result<u32, Fail> {
+    args["piece"].as_u64().map(|n| n as u32).ok_or_else(|| Fail::new("`piece` is the piece number (from `print_bricks_parts`)"))
+}
+
+fn piece_open(ctx: &Ctx, args: &Value) -> Result<Output, Fail> {
+    let id = piece_number(args)?;
+    let r = ctx.call("bricks_open_piece", json!({ "id": id, "known": args.get("tab") })).map_err(|e| e.hint(PLAN_FIRST))?;
+    let what = if r["interior"].is_null() { "a shell piece (mesh)" } else { "a standard brick (library part)" };
+    let text = format!(
+        "Piece {id} is open in design tab {} as {what}. Edit it with the design tools, then `print_bricks_piece_return` {{\"piece\": {id}, \"tab\": {}}}.",
+        r["tab"], r["tab"]
+    );
+    Ok(Output::new(text, json!({ "piece": id, "tab": r["tab"], "name": r["name"], "standard": !r["interior"].is_null() })))
+}
+
+const PIECE_RETURN: Tool = Tool {
+    name: "print_bricks_piece_return",
+    title: "Give a touched-up piece back to the brick model",
+    description: "Gives back the piece opened with `print_bricks_piece_open` (design tab `tab`): checks that it does not \
+overlap its neighbors and that it keeps its studs and sockets, then pins it: the model uses this shape and it is not \
+rebuilt when the settings change. The model is split again with the same size, so the pieces made before are dropped: \
+run `print_bricks_build` again. Reports the fit warnings (they do not stop the pin). `print_bricks_piece_release` \
+undoes it. Example: {\"piece\": 12, \"tab\": 3}.",
+    input: || object(&[("piece", integer("Piece number", 1), true), ("tab", integer("Design tab id returned by `print_bricks_piece_open`", 0), true)]),
+    effect: Effect::Change,
+    run: piece_return,
+};
+
+fn piece_return(ctx: &Ctx, args: &Value) -> Result<Output, Fail> {
+    let id = piece_number(args)?;
+    let tab = args["tab"].as_u64().ok_or_else(|| Fail::new("`tab` is the design tab id from `print_bricks_piece_open`"))?;
+    let r = ctx.call("bricks_fix_piece", json!({ "id": id, "tab": tab })).map_err(|e| e.hint(PLAN_FIRST))?;
+    let warnings: Vec<String> = r["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
+    let mut lines = vec![format!("Piece {id} pinned.")];
+    if warnings.is_empty() {
+        lines.push("It fits with its neighbors.".into());
+    } else {
+        lines.push("Fit warnings:".into());
+        lines.extend(warnings.iter().map(|w| format!("  - {w}")));
+    }
+    lines.push("Next: `print_bricks_build` to make the pieces with the touched-up one.".into());
+    Ok(Output::new(lines.join("\n"), json!({ "piece": id, "warnings": warnings, "check": r["check"] })))
+}
+
+const PIECE_RELEASE: Tool = Tool {
+    name: "print_bricks_piece_release",
+    title: "Release a pinned brick piece",
+    description: "Releases piece `piece` that was pinned (touched up and given back): it is built again by itself with \
+the model's settings and the touched-up shape is no longer used (its design tab stays). The model is split again with \
+the same size: run `print_bricks_build` again. Example: {\"piece\": 12}.",
+    input: || object(&[("piece", integer("Piece number", 1), true)]),
+    effect: Effect::Change,
+    run: piece_release,
+};
+
+fn piece_release(ctx: &Ctx, args: &Value) -> Result<Output, Fail> {
+    let id = piece_number(args)?;
+    let r = ctx.call("bricks_release_piece", json!({ "id": id })).map_err(|e| e.hint(PLAN_FIRST))?;
+    Ok(Output::new(
+        format!("Piece {id} released: {} standard and {} shell pieces now. Run `print_bricks_build` again.", r["interior_pieces"], r["shell_pieces"]),
+        r,
+    ))
 }

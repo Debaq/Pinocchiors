@@ -8,6 +8,7 @@ import { ArticulatePanel, type ArticulatePanelProps } from "./ArticulatePanel";
 import { BricksPanel, type BricksPanelProps } from "./BricksPanel";
 import { MachinePanel } from "./MachinePanel";
 import { defaultSlicer } from "./SlicerSection";
+import { bricksLine } from "../../lib/bricks";
 import { PrinterPicture } from "./PrinterSection";
 import type { CutPlane } from "../../lib/printCuts.ts";
 import { saveCustomMaterial, saveCustomPrinter } from "../../lib/settings.ts";
@@ -740,6 +741,13 @@ export const Print3DPanel: Component<Print3DPanelProps> = (props) => {
                   )}
                 </For>
               </div>
+              <Show when={group.title === "Preparar" && bricksLine()}>
+                {(line) => (
+                  <p class="truncate text-[10px] text-text-dim" title={line()}>
+                    {t("Ladrillos")}: {line()}
+                  </p>
+                )}
+              </Show>
             </div>
           )}
         </For>

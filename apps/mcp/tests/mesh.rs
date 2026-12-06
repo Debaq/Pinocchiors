@@ -554,6 +554,17 @@ fn bricks_from_a_block() {
     let (text, data) = ok(&s, "print_bricks_plates", json!({ "shell_only": true }));
     assert!(data["piece_count"].as_u64().is_some_and(|n| n > 0), "{text}");
 
+    // Retocar una pieza: abrir, devolverla sin cambios (queda fijada) y soltarla
+    let (text, data) = ok(&s, "print_bricks_piece_open", json!({ "piece": 1 }));
+    let tab = data["tab"].as_u64().unwrap_or_else(|| panic!("{text}"));
+    let (text, data) = ok(&s, "print_bricks_piece_return", json!({ "piece": 1, "tab": tab }));
+    assert!(text.contains("pinned"), "{text}");
+    assert!(data["warnings"].is_array(), "{text}");
+    let (text, _) = ok(&s, "print_bricks_build", json!({}));
+    assert!(text.contains("Made"), "{text}");
+    let (text, _) = ok(&s, "print_bricks_piece_release", json!({ "piece": 1 }));
+    assert!(text.contains("released"), "{text}");
+
     // La tira de prueba y qué posición calzó
     let (text, _) = ok(&s, "print_bricks_fit_strip", json!({ "table_only": true }));
     assert!(text.contains("0.2"), "{text}");

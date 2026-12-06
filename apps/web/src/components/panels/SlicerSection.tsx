@@ -9,7 +9,8 @@ import { FEATURES, ORCA_ROLE_NAMES, decodePreview, gcodePreview, type GcodeMeta 
 import type { ConfirmRequest } from "../layout/ConfirmDialog";
 import { PrinterPicture, PrinterTab } from "./PrinterSection";
 import { loadSlicerInfo } from "../../lib/machines";
-import { netPrinters, selectNetPrinter, selectedNetPrinter } from "../../lib/settings";
+import { selectNetPrinter } from "../../lib/settings";
+import { matchPrinter, resolveSlicerTarget } from "../../lib/slicerTarget";
 import { calSummary, calTarget, getCalibration, setUseCalibration, useCalibration } from "../../lib/calibration";
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -100,12 +101,7 @@ export const PlatePieces: Component<{ input: PlateInputArgs | undefined }> = (pr
 // ═══════════════════════════════════════════════════════════════════════════
 
 /** La impresora del laminador que corresponde a la de Fabricar (por nombre) */
-export function matchSlicerPrinter(printers: SlicerPrinter[], name: string | undefined): SlicerPrinter | undefined {
-  if (!name) return undefined;
-  const n = name.toLowerCase().replace(/\s+/g, "");
-  const key = (p: SlicerPrinter) => p.model.toLowerCase().replace(/\s+/g, "");
-  return printers.find((p) => key(p) === n) ?? printers.find((p) => n.includes(key(p)) || key(p).includes(n));
-}
+export const matchSlicerPrinter = matchPrinter;
 
 /** Nombre corto de un proceso: «0.20mm Standard @Creality K1 (0.4 nozzle)» → «0.20mm Standard» */
 const shortName = (name: string) => name.split("@")[0].trim();
@@ -225,20 +221,15 @@ export const SlicerSection: Component<{
   const [slicedModel, setSlicedModel] = createSignal<string>();
 
   const set = (patch: Partial<SlicerSettings>) => props.onSettings({ ...props.settings, ...patch });
-  const printers = () => info()?.printers ?? [];
   // La impresora la elige Fabricar; si no tiene perfil de laminado (Creator) no hay laminador
-  const printer = () =>
-    props.settings.printer ? printers().find((p) => p.name === props.settings.printer) : (matchSlicerPrinter(printers(), props.printerName) ?? printers()[0]);
+  const active = () => resolveSlicerTarget(info(), props.settings, props.printerName);
+  const printer = () => active().printer;
   const process = () => {
     const p = printer();
     if (!p) return undefined;
     return p.processes.includes(props.settings.process ?? "") ? props.settings.process : p.default_process;
   };
-  const filament = () => {
-    const p = printer();
-    if (!p) return undefined;
-    return p.filaments.includes(props.settings.filament ?? "") ? props.settings.filament : p.default_filament;
-  };
+  const filament = () => active().filament;
 
   // Valores del perfil elegido (sin cambios): de ahí salen los números que se muestran
   const [base] = createResource(
@@ -260,8 +251,8 @@ export const SlicerSection: Component<{
   const changed = () => Object.keys(props.settings.overrides).length;
 
   // La impresora física para la que se lamina (las de red de este modelo): de ella sale la calibración
-  const physical = () => netPrinters().filter((n) => n.model === printer()?.model);
-  const target = () => physical().find((n) => n.id === selectedNetPrinter()?.id) ?? physical()[0];
+  const physical = () => active().physical;
+  const target = () => active().target;
   const [calibration] = createResource(
     () => {
       const p = target();

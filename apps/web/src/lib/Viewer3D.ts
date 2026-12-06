@@ -247,6 +247,8 @@ export interface ViewerCallbacks {
   onLightsChanged?: (lights: LightSettings) => void;
   onFpsUpdate?: (fps: number) => void;
   onPlacementPick?: (pick: PlacementPick) => void;
+  /** Clic con `setBrickPicking`: el punto y la normal de la superficie tocada, o `null` si se tocó el vacío */
+  onBrickPick?: (hit: { point: [number, number, number]; normal: [number, number, number] } | null) => void;
   /**
    * Articulados: se giró una articulación con su manija; la orientación de la manija en el mundo
    * (x, y, z, w). `done` al soltar
@@ -6802,8 +6804,31 @@ export class Viewer3D {
     );
   }
 
+  private brickPicking = false;
+
+  /** Con la vista previa de ladrillos: el clic izquierdo (sin arrastrar) elige una pieza */
+  setBrickPicking(on: boolean): void {
+    this.brickPicking = on;
+  }
+
   /** Clic al orientar: un plano candidato, o la superficie (Shift en modo piso) */
   private onCanvasClick(event: MouseEvent): void {
+    if (this.brickPicking && !this.placementMode && event.button === 0 && !event.altKey) {
+      const down = this.resinDown;
+      if (Math.hypot(event.clientX - down.x, event.clientY - down.y) > 4) return;
+      this.raycaster.setFromCamera(this.getMousePosition(event), this.camera);
+      const visible = this.meshGroup.children.filter((o): o is THREE.Mesh => o instanceof THREE.Mesh && o.visible);
+      const hit = this.raycaster.intersectObjects(visible)[0];
+      if (!hit?.face) {
+        this.callbacks.onBrickPick?.(null);
+        return;
+      }
+      // En las coordenadas de la malla (la vista previa no lleva el movimiento del objeto)
+      const at = hit.object.worldToLocal(hit.point.clone());
+      const normal = hit.face.normal;
+      this.callbacks.onBrickPick?.({ point: [at.x, at.y, at.z], normal: [normal.x, normal.y, normal.z] });
+      return;
+    }
     if (!this.placementMode || event.button !== 0 || event.altKey) return;
     this.mouse = this.getMousePosition(event);
     this.raycaster.setFromCamera(this.mouse, this.camera);

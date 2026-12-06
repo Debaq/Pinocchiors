@@ -185,7 +185,10 @@ pieces form the outer shell. Workflow:
 2. `print_bricks_build` makes the pieces (slow on big models). `print_bricks_parts` (parts list, `csv: true` for CSV text;
    `print_bricks_parts_csv` writes a file) and `print_bricks_steps` (assembly order) work from the plan.
 3. `print_bricks_plates` chooses what to print (`shell_only: true` when the standard bricks are bought), then `print_plates`.
-4. Before a big model print the fit strip: `print_bricks_fit_strip`, try the numbered positions on a brick, and register the
+4. Touch up a piece: `print_bricks_piece_open` {\"piece\": 12} (numbers from `print_bricks_parts`/`print_bricks_steps`) opens it in
+   a design tab; edit it with the design tools; `print_bricks_piece_return` {\"piece\": 12, \"tab\": <tab>} pins it and reports
+   the fit warnings; run `print_bricks_build` again so the pieces use it. `print_bricks_piece_release` frees it.
+5. Before a big model print the fit strip: `print_bricks_fit_strip`, try the numbered positions on a brick, and register the
    one that fit with `print_bricks_fit_save` (only what the user confirmed); pass its `stud_clearance` to the plan.
 Tips:
 - Size `double` (16 mm studs) is much easier in filament with a 0.4 mm nozzle; `standard` (8 mm) fits bought bricks but is at

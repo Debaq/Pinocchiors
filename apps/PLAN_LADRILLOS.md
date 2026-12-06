@@ -260,19 +260,27 @@ L5 (la parte más difícil) → L7 → L8 → L6 → L9 → L10 → L11.
   (`side_pegs`, `ShellPlan.side_links`) y van al final del armado; el interior también
   se sella bajo los voladizos (antes quedaban ladrillos a la vista por debajo). 64 pruebas.
 
+- 2026-12-05 (segunda tanda, sin probar en la app): ajuste «Encajes» por impresora +
+  material desde el panel (`lib/slicerTarget.ts`); tira de prueba con huecos redondos
+  (`BrickFit.round_extra`, `solve_fit_round`, clave `brick_round_extra`) y la cáscara la
+  usa; número grabado en una cara escondida de cada pieza de cáscara (`engrave.rs`);
+  vigas en el modo hueco (`beam_every`, `beam_plates`) y propuesta de refuerzos
+  (`LayoutReport.reinforcements`, `apply_reinforcements`); pintar a mano
+  (`paintPiece`), color en el nombre de cada pieza y piezas juntas por color; resumen
+  en el panel derecho; reparto que se recalcula al entrar a la pestaña; tocar una
+  pieza en el visor (`bricks_pick`), deslizador «Separar»; conector:
+  `print_bricks_piece_open/return/release`.
+
 ## Pendiente
 
+- L11: probar en la app y en la impresora (tira de prueba, modelo chico, mezcla
+  con ladrillos comprados). Nada de la segunda tanda se ha visto en pantalla.
 - Una pieza suelta cuya única vecina es un ladrillo del interior sigue yendo pegada
   (a un ladrillo estándar no se le puede abrir un agujero).
-
-- L11: probar en la app y en la impresora (tira de prueba, modelo chico, mezcla
-  con ladrillos comprados).
-- Ajuste «Encajes» por impresora + material desde el panel (el backend guarda
-  `brick_stud_clearance`; falta pasar la impresora activa al panel).
-- Piezas con color en Fabricar y placas separadas por color (la librería ya lo
-  hace en `print_plates`; la app usa las piezas de Fabricar, sin color).
-- Pintar a mano desde el panel; resumen en el panel derecho; vista explotada y
-  tocar una pieza en el visor; guardar el reparto en el proyecto.
-- Tira de prueba con el hueco redondo de la cáscara; número grabado en cada pieza.
-- Interior hueco: vigas y propuesta de refuerzos.
-- Herramientas del conector para retocar piezas (L9).
+- Color: las piezas de Fabricar no tienen color propio; va en el nombre y en el
+  orden. Faltan piezas coloreadas en el visor y placas realmente separadas por color.
+- Número grabado: solo en piezas de cáscara (las estándar se reconocen por la forma).
+- Conector: falta herramienta para la tira de huecos redondos (`bricks_solve_fit_round`
+  ya está en la tabla interna).
+- Vista armada con la forma real después de «Crear ladrillos».
+- Al quitar un color de la paleta no se reacomodan las piezas pintadas a mano.

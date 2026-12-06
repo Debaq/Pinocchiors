@@ -252,6 +252,14 @@ pub struct BrickFit {
     pub forgiving: bool,
     /// Cuánto aprieta
     pub grip: BrickGrip,
+    /// Holgura de más, en diámetro, de los huecos redondos de la cáscara (ceden menos que
+    /// el hueco de paredes finas de un ladrillo). Se mide con la tira de huecos redondos
+    #[serde(default = "default_round_extra")]
+    pub round_extra: Real,
+}
+
+fn default_round_extra() -> Real {
+    0.05
 }
 
 impl Default for BrickFit {
@@ -263,12 +271,12 @@ impl Default for BrickFit {
 impl BrickFit {
     /// Punto de partida para filamento, antes de medir
     pub fn fdm() -> Self {
-        Self { stud_clearance: 0.1, hole_comp: 0.1, contour_comp: 0.0, base_chamfer: 0.3, forgiving: false, grip: BrickGrip::Normal }
+        Self { stud_clearance: 0.1, hole_comp: 0.1, contour_comp: 0.0, base_chamfer: 0.3, forgiving: false, grip: BrickGrip::Normal, round_extra: 0.05 }
     }
 
     /// Punto de partida para resina, antes de medir
     pub fn resin() -> Self {
-        Self { stud_clearance: 0.05, hole_comp: 0.0, contour_comp: 0.0, base_chamfer: 0.0, forgiving: false, grip: BrickGrip::Normal }
+        Self { stud_clearance: 0.05, hole_comp: 0.0, contour_comp: 0.0, base_chamfer: 0.0, forgiving: false, grip: BrickGrip::Normal, round_extra: 0.03 }
     }
 
     /// Lo que mueve la holgura cada nivel de agarre (mm en diámetro)
@@ -288,6 +296,11 @@ impl BrickFit {
     /// Lo que hay que sumar al diámetro nominal de un hueco donde entra un botón
     pub fn socket_extra(&self) -> Real {
         self.stud_clearance + self.hole_comp + Self::grip_offset(self.grip)
+    }
+
+    /// Lo que hay que sumar al diámetro nominal de un hueco redondo ciego de la cáscara
+    pub fn round_socket_extra(&self) -> Real {
+        self.socket_extra() + self.round_extra
     }
 }
 

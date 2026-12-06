@@ -12,6 +12,14 @@
 //! Se prueba la tira de botones en la de huecos, posición por posición, y se anota cuál calza
 //! justa ([`solve_fit`]).
 //!
+//! Una tercera tira opcional (`round`) mide los **huecos redondos ciegos** de las piezas a medida
+//! de la cáscara, que ceden menos que las paredes finas de un ladrillo:
+//!
+//! - **Tira de huecos redondos** (`tira_redondos`): una placa con una fila de posiciones; en cada
+//!   una, 2×2 huecos redondos ciegos abiertos hacia arriba, donde entran los 2×2 botones de la
+//!   tira de botones. En la posición `i` el diámetro es `stud_diameter + clearances[i]`. Se
+//!   anota cuál calzó con [`solve_fit_round`].
+//!
 //! # Convención de holgura
 //!
 //! La holgura `c` de la posición `i` es la misma de [`BrickFit::stud_clearance`]: **en diámetro**,
@@ -47,6 +55,9 @@ pub struct FitStrip {
     pub clearances: Vec<Real>,
     /// Ajuste del que parte [`solve_fit`]: de aquí se conserva todo menos la holgura elegida
     pub base: BrickFit,
+    /// Agregar la tira de huecos redondos de la cáscara
+    #[serde(default)]
+    pub round: bool,
 }
 
 impl Default for FitStrip {
@@ -63,6 +74,7 @@ impl FitStrip {
             system,
             clearances: (0..count).map(|i| ((start + step * i as Real) * 1000.0).round() / 1000.0).collect(),
             base: BrickFit::fdm(),
+            round: true,
         }
     }
 
@@ -91,8 +103,23 @@ pub fn solve_fit(cfg: &FitStrip, chosen: usize, hole_comp: Option<Real>) -> Resu
     Ok(BrickFit { stud_clearance: cfg.clearances[chosen - 1], hole_comp: hole_comp.unwrap_or(0.0), ..cfg.base })
 }
 
+/// El ajuste que sale de la posición `chosen` (de 1 a n) de la tira de huecos redondos que calzó
+///
+/// Conserva todo de `fit` y fija `round_extra`. En la posición elegida el diámetro del hueco es
+/// `stud_diameter + c` (con `c = clearances[chosen - 1]`), y la cáscara usa
+/// `stud_diameter + fit.round_socket_extra()` con `round_socket_extra = socket_extra + round_extra`.
+/// Para que ambos coincidan: `round_extra = c - fit.socket_extra()`.
+pub fn solve_fit_round(cfg: &FitStrip, fit: &BrickFit, chosen: usize) -> Result<BrickFit> {
+    let n = cfg.clearances.len();
+    if chosen < 1 || chosen > n {
+        return Err(Print3dError::InvalidConfig(format!("la posición elegida va de 1 a {n}, no {chosen}")));
+    }
+    Ok(BrickFit { round_extra: cfg.clearances[chosen - 1] - fit.socket_extra(), ..*fit })
+}
+
 /// Las piezas de la tira, en coordenadas de impresión (Z hacia arriba): `tira_huecos` con sus
-/// números (`numero_huecos_*`) y, delante en −Y, `tira_botones` con los suyos (`numero_botones_*`)
+/// números (`numero_huecos_*`) y, delante en −Y, `tira_botones` con los suyos (`numero_botones_*`).
+/// Con `round`, detrás en +Y, `tira_redondos` con `bloque_redondos_i` y `numero_redondos_i_k`
 pub fn fit_strip(cfg: &FitStrip) -> Result<Vec<(String, Mesh)>> {
     let n = cfg.clearances.len();
     if !(1..=9).contains(&n) {
@@ -154,6 +181,28 @@ pub fn fit_strip(cfg: &FitStrip) -> Result<Vec<(String, Mesh)>> {
             }
         }
     }
+    // Tira de huecos redondos, detrás (+Y) de la de huecos
+    let mut round_parts: Vec<(String, Mesh)> = Vec::new();
+    if cfg.round {
+        let y_round = y_holes + width + y_gap;
+        round_parts.push(("tira_redondos".into(), extrude(&rect(0.0, y_round, length, y_round + width), &[], 0.0, floor)?));
+        let hole_depth = depth + 0.2 * f;
+        let half = slot * 0.5 - 0.1 * f;
+        for (i, &c) in cfg.clearances.iter().enumerate() {
+            let cx = slot * (i as Real + 0.5);
+            let cy = y_round + band + slot * 0.5;
+            let holes: Vec<Vec<[Real; 2]>> = [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)]
+                .into_iter()
+                .map(|(dx, dy)| circle([cx + dx * s.pitch * 0.5, cy + dy * s.pitch * 0.5], s.stud_diameter + c, 64))
+                .collect();
+            let block = rect(cx - half, cy - half, cx + half, cy + half);
+            round_parts.push((format!("bloque_redondos_{}", i + 1), extrude(&block, &holes, floor - overlap, floor + hole_depth)?));
+            let x = cx - dw * 0.5;
+            for (k, b) in digit_boxes(((i + 1) % 10) as u8, x, y_round + 2.0 * f, dw, dh, dt).into_iter().enumerate() {
+                round_parts.push((format!("numero_redondos_{}_{k}", i + 1), extrude(&rect(b[0], b[1], b[2], b[3]), &[], floor - overlap, floor + relief)?));
+            }
+        }
+    }
     studs_parts.extend(holes_parts);
     // Orden: huecos primero, botones después
     let (mut out, rest): (Vec<_>, Vec<_>) = {
@@ -162,6 +211,7 @@ pub fn fit_strip(cfg: &FitStrip) -> Result<Vec<(String, Mesh)>> {
         (a, b)
     };
     out.extend(rest);
+    out.extend(round_parts);
     Ok(out)
 }
 
@@ -219,6 +269,38 @@ mod tests {
         assert_eq!(solve_fit(&cfg, 1, Some(0.12)).unwrap().hole_comp, 0.12);
         assert!(solve_fit(&cfg, 0, None).is_err());
         assert!(solve_fit(&cfg, 8, None).is_err());
+    }
+
+    #[test]
+    fn round_strip_pieces_and_solve() {
+        let cfg = FitStrip::default();
+        assert!(cfg.round);
+        let parts = fit_strip(&cfg).unwrap();
+        let tira = part(&parts, "tira_redondos").bounding_box();
+        let huecos = part(&parts, "tira_huecos").bounding_box();
+        let botones = part(&parts, "tira_botones").bounding_box();
+        assert!(tira.min.y() >= huecos.max.y() && botones.max.y() <= huecos.min.y());
+        for i in 1..=7 {
+            let m = part(&parts, &format!("bloque_redondos_{i}"));
+            assert!(m.volume() > 0.0);
+        }
+        assert!(parts.iter().any(|(n, _)| n.starts_with("numero_redondos_7_")));
+        // hueco más grande: menos material
+        let v = |c: Real| {
+            let p = fit_strip(&FitStrip::range(BrickSystem::standard(), c, 0.05, 1)).unwrap();
+            part(&p, "bloque_redondos_1").volume()
+        };
+        assert!(v(0.2) < v(-0.1));
+        // apagada: no hay piezas redondas
+        let off = fit_strip(&FitStrip { round: false, ..cfg.clone() }).unwrap();
+        assert!(!off.iter().any(|(n, _)| n.contains("redondos")));
+        // la cuenta de solve_fit_round
+        let fit = BrickFit::fdm();
+        let solved = solve_fit_round(&cfg, &fit, 5).unwrap();
+        assert!((solved.round_socket_extra() - 0.10).abs() < 1e-12);
+        assert_eq!(solved.stud_clearance, fit.stud_clearance);
+        assert!(solve_fit_round(&cfg, &fit, 0).is_err());
+        assert!(solve_fit_round(&cfg, &fit, 8).is_err());
     }
 
     #[test]

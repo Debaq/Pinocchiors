@@ -38,6 +38,13 @@
 //!   más de [`WEAK_CELLS_PER_STUD`] celdas por botón de la unión. El lado colgante es
 //!   el que no tiene ninguna pieza apoyada en la capa más baja de su grupo. Se informa
 //!   la pieza de ese lado que toca la unión.
+//! - **Vigas** (modo hueco): cada [`HollowLayout::beam_every`] cursos, durante
+//!   [`HollowLayout::beam_plates`] capas, se conservan llenas las filas y columnas de
+//!   la rejilla de columnas, de pared a pared, para amarrarlas entre sí y con la pared.
+//! - **Refuerzos**: por cada agarre débil se propone qué hacer ([`Reinforcement`]):
+//!   rellenar celdas vaciadas junto a la unión, engrosar el modelo o pegar la unión.
+//!   Con [`LayoutConfig::apply_reinforcements`] se aplican los rellenos y se rehace el
+//!   llenado una vez.
 //! - **Islas**: regiones de celdas a llenar conectadas por caras. Dos regiones que solo
 //!   se tocan a través de celdas de borde son islas distintas: es válido (la cáscara
 //!   las une). Los grupos sueltos se cuentan dentro de cada isla.
@@ -100,7 +107,7 @@ const VARIANTS: [(i32, i32, bool, bool, bool); 6] = [
 // CONFIGURACIÓN E INFORME
 // ═══════════════════════════════════════════════════════════════════════════
 
-/// Interior hueco: pared, piso, techo y columnas
+/// Interior hueco: pared, piso, techo, columnas y vigas
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HollowLayout {
@@ -112,11 +119,27 @@ pub struct HollowLayout {
     /// Una columna cada tantos botones en X y Z (0 = sin columnas). Las columnas
     /// son de 2 × 2 botones (1 × 1 si el paso es menor que 4) y van de piso a techo
     pub column_every: u32,
+    /// Un nivel de vigas cada tantos cursos de [`PLATES_PER_BRICK`] placas (0 = sin
+    /// vigas; también sin vigas si no hay columnas). Las vigas siguen las filas y
+    /// columnas de la rejilla de columnas, de pared a pared
+    #[serde(default = "default_beam_every")]
+    pub beam_every: u32,
+    /// Alto de cada viga en placas (0 = sin vigas)
+    #[serde(default = "default_beam_plates")]
+    pub beam_plates: u32,
+}
+
+fn default_beam_every() -> u32 {
+    4
+}
+
+fn default_beam_plates() -> u32 {
+    3
 }
 
 impl Default for HollowLayout {
     fn default() -> Self {
-        Self { wall_studs: 2, floor_plates: 6, column_every: 8 }
+        Self { wall_studs: 2, floor_plates: 6, column_every: 8, beam_every: default_beam_every(), beam_plates: default_beam_plates() }
     }
 }
 
@@ -140,11 +163,15 @@ pub struct LayoutConfig {
     pub seed: u64,
     /// Tope de intentos de reparación
     pub max_repairs: usize,
+    /// Aplicar los refuerzos [`ReinforcementKind::FillHollow`]: sus celdas se suman a
+    /// lo que se llena y el llenado se rehace una vez (solo se acepta si no empeora)
+    #[serde(default)]
+    pub apply_reinforcements: bool,
 }
 
 impl Default for LayoutConfig {
     fn default() -> Self {
-        Self { allowed: default_allowed_shapes(), hollow: None, locked: Vec::new(), first_id: 1, reserved: Vec::new(), seed: 0, max_repairs: 300 }
+        Self { allowed: default_allowed_shapes(), hollow: None, locked: Vec::new(), first_id: 1, reserved: Vec::new(), seed: 0, max_repairs: 300, apply_reinforcements: false }
     }
 }
 
@@ -153,6 +180,31 @@ impl Default for LayoutConfig {
 pub fn default_allowed_shapes() -> Vec<BrickShape> {
     const SIZES: [[u32; 2]; 11] = [[1, 1], [1, 2], [1, 3], [1, 4], [1, 6], [1, 8], [2, 2], [2, 3], [2, 4], [2, 6], [2, 8]];
     SIZES.iter().flat_map(|&[a, b]| [BrickShape::block(a, b, 1), BrickShape::block(a, b, PLATES_PER_BRICK)]).collect()
+}
+
+/// Qué se propone para un agarre débil
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReinforcementKind {
+    /// Rellenar celdas que el modo hueco dejó vacías junto a la unión
+    FillHollow,
+    /// El modelo es fino ahí: convendría engrosarlo (se marcan las celdas de borde vecinas)
+    ThinModel,
+    /// No hay forma con piezas: pegar esa unión
+    Glue,
+}
+
+/// Propuesta de refuerzo para un agarre débil
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reinforcement {
+    /// Pieza con agarre débil (una de [`LayoutReport::weak`])
+    pub piece: u32,
+    /// Qué hacer
+    pub kind: ReinforcementKind,
+    /// Celdas (de la rejilla) donde va el refuerzo; para `Glue`, las celdas de la unión
+    pub cells: Vec<CellPos>,
+    /// Botones de agarre que suma (0 para `Glue`)
+    pub studs: u32,
 }
 
 /// Resultado del armado del interior
@@ -168,6 +220,12 @@ pub struct LayoutReport {
     pub seams: usize,
     /// Ids de las piezas con agarre débil
     pub weak: Vec<u32>,
+    /// Una propuesta por cada agarre débil, en el mismo orden que `weak`
+    #[serde(default)]
+    pub reinforcements: Vec<Reinforcement>,
+    /// Niveles de vigas que quedaron en el modo hueco
+    #[serde(default)]
+    pub beams: usize,
     /// Celdas de dentro que quedaron vacías por el modo hueco
     pub hollowed_cells: usize,
     /// Centro de peso (mm): cada celda pesa igual; cuentan las celdas de las piezas
@@ -254,6 +312,8 @@ struct Analysis {
     regions: usize,
     /// Piezas (lugar) con agarre débil
     weak: Vec<u32>,
+    /// La pieza del otro lado de la unión débil, en el mismo orden que `weak`
+    weak_par: Vec<u32>,
     /// Centro de cada costura
     seams: Vec<[i32; 3]>,
     /// Grupo de cada pieza (lugar)
@@ -632,7 +692,7 @@ impl Ctx {
         let mut gnd = vec![0u32; np];
         let mut comp = vec![NONE; np];
         let mut comp_cells = Vec::new();
-        let mut weak = Vec::new();
+        let mut weak: Vec<(u32, u32)> = Vec::new();
         let mut t = 0u32;
         // las celdas van por capas: la primera pieza que aparece de cada grupo es la más baja
         for i in 0..self.owner.len() {
@@ -681,14 +741,15 @@ impl Ctx {
                         mass[pu] += mass[vu];
                         gnd[pu] += gnd[vu];
                         if low[vu] > disc[pu] && studs <= WEAK_MAX_STUDS && gnd[vu] == 0 && mass[vu] > WEAK_CELLS_PER_STUD * studs as usize {
-                            weak.push(v);
+                            weak.push((v, par));
                         }
                     }
                 }
             }
         }
         weak.sort_unstable();
-        Analysis { comps: comp_cells.len(), regions: self.regions, weak, seams: self.seams(), comp, comp_cells, pieces: self.live }
+        let (weak, weak_par) = weak.into_iter().unzip();
+        Analysis { comps: comp_cells.len(), regions: self.regions, weak, weak_par, seams: self.seams(), comp, comp_cells, pieces: self.live }
     }
 
     /// Centro de cada costura larga
@@ -933,54 +994,74 @@ pub fn layout_interior(grid: &BrickGrid, cfg: &LayoutConfig) -> Result<(Vec<Bric
     }
     let n = [hi[0] - lo[0] + 1, hi[1] - lo[1] + 1, hi[2] - lo[2] + 1];
     let len = (n[0] * n[1] * n[2]) as usize;
-    let mut ctx = Ctx {
-        n,
-        fill: vec![false; len],
-        owner: vec![NONE; len],
-        pieces: Vec::new(),
-        free: Vec::new(),
-        live: 0,
-        y0: 0,
-        cands,
-        allowed,
-        regions: 0,
-    };
     let mut is_inside = vec![false; len];
     for c in &inside {
-        let i = ctx.at(c[0] - lo[0], c[1] - lo[1], c[2] - lo[2]).expect("dentro");
-        is_inside[i] = true;
-    }
-    for (k, lp) in cfg.locked.iter().enumerate() {
-        let [fx, fz] = lp.footprint();
-        ctx.add(Piece { p: [lp.cell[0] - lo[0], lp.cell[1] - lo[1], lp.cell[2] - lo[2]], f: [fx as i32, fz as i32], h: lp.shape.plates as i32, locked: Some(k) });
+        let (x, y, z) = (c[0] - lo[0], c[1] - lo[1], c[2] - lo[2]);
+        is_inside[(x + n[0] * (z + n[2] * y)) as usize] = true;
     }
 
     // macizo o hueco
-    let keep = match &cfg.hollow {
+    let (keep, beams) = match &cfg.hollow {
         Some(hl) => {
             if hl.wall_studs == 0 || hl.floor_plates == 0 {
                 return Err(Print3dError::InvalidConfig("el modo hueco necesita pared y piso de al menos 1".into()));
             }
             hollow_keep(&is_inside, n, hl)
         }
-        None => is_inside.clone(),
+        None => (is_inside.clone(), 0),
     };
-    let mut hollowed_cells = 0;
-    for i in 0..len {
-        ctx.fill[i] = is_inside[i] && (keep[i] || ctx.owner[i] != NONE);
-        hollowed_cells += (is_inside[i] && !ctx.fill[i]) as usize;
-    }
-    ctx.y0 = (0..len).filter(|&i| ctx.fill[i]).map(|i| ctx.pos(i)[1]).min().unwrap_or(0);
-    ctx.regions = count_regions(&ctx);
 
-    // llenado, fusión, reparación
-    let mut rng = Rng::new(cfg.seed);
-    let all: Vec<usize> = (0..len).filter(|&i| ctx.fill[i]).collect();
-    ctx.fill_cells(&all, Variant { sx: 1, sz: 1, flip: false, plates_only: false, jitter: JITTER_FIRST }, &mut rng);
-    ctx.merge_all();
-    ctx.repair(cfg.max_repairs, &mut rng);
-    ctx.merge_all();
-    let a = ctx.analyze();
+    // llenado, fusión, reparación (se puede repetir con celdas extra a llenar)
+    let solve = |extra: &HashSet<usize>| -> (Ctx, Analysis, usize) {
+        let mut ctx = Ctx {
+            n,
+            fill: vec![false; len],
+            owner: vec![NONE; len],
+            pieces: Vec::new(),
+            free: Vec::new(),
+            live: 0,
+            y0: 0,
+            cands: cands.clone(),
+            allowed: allowed.clone(),
+            regions: 0,
+        };
+        for (k, lp) in cfg.locked.iter().enumerate() {
+            let [fx, fz] = lp.footprint();
+            ctx.add(Piece { p: [lp.cell[0] - lo[0], lp.cell[1] - lo[1], lp.cell[2] - lo[2]], f: [fx as i32, fz as i32], h: lp.shape.plates as i32, locked: Some(k) });
+        }
+        let mut hollowed = 0;
+        for i in 0..len {
+            ctx.fill[i] = is_inside[i] && (keep[i] || extra.contains(&i) || ctx.owner[i] != NONE);
+            hollowed += (is_inside[i] && !ctx.fill[i]) as usize;
+        }
+        ctx.y0 = (0..len).filter(|&i| ctx.fill[i]).map(|i| ctx.pos(i)[1]).min().unwrap_or(0);
+        ctx.regions = count_regions(&ctx);
+        let mut rng = Rng::new(cfg.seed);
+        let all: Vec<usize> = (0..len).filter(|&i| ctx.fill[i]).collect();
+        ctx.fill_cells(&all, Variant { sx: 1, sz: 1, flip: false, plates_only: false, jitter: JITTER_FIRST }, &mut rng);
+        ctx.merge_all();
+        ctx.repair(cfg.max_repairs, &mut rng);
+        ctx.merge_all();
+        let a = ctx.analyze();
+        (ctx, a, hollowed)
+    };
+    let (mut ctx, mut a, mut hollowed_cells) = solve(&HashSet::new());
+    let mut proposals = propose_reinforcements(&ctx, &a, grid, lo, &is_inside);
+    if cfg.apply_reinforcements {
+        let extra: HashSet<usize> = proposals
+            .iter()
+            .filter(|r| r.1 == ReinforcementKind::FillHollow)
+            .flat_map(|r| r.2.iter())
+            .filter_map(|c| ctx.at(c[0] - lo[0], c[1] - lo[1], c[2] - lo[2]))
+            .collect();
+        if !extra.is_empty() {
+            let (ctx2, a2, h2) = solve(&extra);
+            if (a2.loose(), a2.weak.len()) < (a.loose(), a.weak.len()) {
+                (ctx, a, hollowed_cells) = (ctx2, a2, h2);
+                proposals = propose_reinforcements(&ctx, &a, grid, lo, &is_inside);
+            }
+        }
+    }
 
     // piezas de salida, de abajo hacia arriba
     let mut order: Vec<(i32, i32, i32, u32)> = ctx.pieces.iter().enumerate().filter_map(|(s, p)| p.map(|p| (p.p[1], p.p[2], p.p[0], s as u32))).collect();
@@ -1020,12 +1101,17 @@ pub fn layout_interior(grid: &BrickGrid, cfg: &LayoutConfig) -> Result<(Vec<Bric
     let (center_of_mass, stable) = stability(grid, &pieces);
     let mut weak: Vec<u32> = a.weak.iter().map(|&s| id_of[s as usize]).collect();
     weak.sort_unstable();
+    let mut reinforcements: Vec<Reinforcement> =
+        proposals.into_iter().map(|(slot, kind, cells, studs)| Reinforcement { piece: id_of[slot as usize], kind, cells, studs }).collect();
+    reinforcements.sort_by_key(|r| r.piece);
     let report = LayoutReport {
         pieces: pieces.len(),
         islands: a.regions,
         loose_groups: a.loose(),
         seams: a.seams.len(),
         weak,
+        reinforcements,
+        beams,
         hollowed_cells,
         center_of_mass,
         stable,
@@ -1066,8 +1152,9 @@ fn count_regions(ctx: &Ctx) -> usize {
     regions
 }
 
-/// Celdas de dentro que quedan en modo hueco: pared, piso, techo y columnas
-fn hollow_keep(inside: &[bool], n: [i32; 3], hl: &HollowLayout) -> Vec<bool> {
+/// Celdas de dentro que quedan en modo hueco (pared, piso, techo, columnas y vigas) y
+/// niveles de vigas que sumaron celdas
+fn hollow_keep(inside: &[bool], n: [i32; 3], hl: &HollowLayout) -> (Vec<bool>, usize) {
     let [nx, ny, nz] = n;
     let idx = |x: i32, y: i32, z: i32| (x + nx * (z + nz * y)) as usize;
     let mut keep = vec![false; inside.len()];
@@ -1137,10 +1224,94 @@ fn hollow_keep(inside: &[bool], n: [i32; 3], hl: &HollowLayout) -> Vec<bool> {
             }
         }
     }
+    // vigas: las filas y columnas de la rejilla de columnas, de pared a pared
+    let mut beams = 0;
+    if hl.column_every > 0 && hl.beam_every > 0 && hl.beam_plates > 0 {
+        let k = hl.column_every as i32;
+        let cw = if k >= 4 { 2 } else { 1 };
+        let period = hl.beam_every as i32 * COURSE;
+        let mut y0 = period;
+        while y0 < ny {
+            let mut added = false;
+            for y in y0..(y0 + hl.beam_plates as i32).min(ny) {
+                for z in 0..nz {
+                    for x in 0..nx {
+                        let i = idx(x, y, z);
+                        if inside[i] && !keep[i] && (x % k < cw || z % k < cw) {
+                            keep[i] = true;
+                            added = true;
+                        }
+                    }
+                }
+            }
+            beams += added as usize;
+            y0 += period;
+        }
+    }
     for i in 0..keep.len() {
         keep[i] = keep[i] && inside[i];
     }
-    keep
+    (keep, beams)
+}
+
+/// Cuántas celdas alrededor de una unión débil se miran para proponer el refuerzo
+const REINFORCE_RADIUS: i32 = 2;
+
+/// Propuesta cruda por agarre débil: `(lugar de la pieza, tipo, celdas, botones)`.
+///
+/// Se miran las dos capas que se tocan en la unión, ampliando su huella
+/// [`REINFORCE_RADIUS`] botones: primero celdas vaciadas por el modo hueco, luego
+/// celdas de borde y si no hay nada, pegar. Los botones son las columnas de esa zona
+/// donde las dos capas quedarían ocupadas (cuenta aproximada: supone que el llenado
+/// pone piezas que terminan y empiezan justo en esas dos capas).
+fn propose_reinforcements(ctx: &Ctx, a: &Analysis, grid: &BrickGrid, lo: CellPos, inside: &[bool]) -> Vec<(u32, ReinforcementKind, Vec<CellPos>, u32)> {
+    let mut out = Vec::with_capacity(a.weak.len());
+    for (&v, &par) in a.weak.iter().zip(&a.weak_par) {
+        let (pv, pp) = (ctx.pieces[v as usize].expect("viva"), ctx.pieces[par as usize].expect("viva"));
+        let (low, up) = if pv.top() == pp.p[1] { (pv, pp) } else { (pp, pv) };
+        let (yl, yu) = (low.top() - 1, up.p[1]);
+        let (x0, x1) = (low.p[0].max(up.p[0]), (low.p[0] + low.f[0]).min(up.p[0] + up.f[0]));
+        let (z0, z1) = (low.p[2].max(up.p[2]), (low.p[2] + low.f[1]).min(up.p[2] + up.f[1]));
+        let abs = |x: i32, y: i32, z: i32| [x + lo[0], y + lo[1], z + lo[2]];
+        let mut hollow: Vec<CellPos> = Vec::new();
+        let mut hollow_cols = 0;
+        let mut border: Vec<CellPos> = Vec::new();
+        let mut border_cols = 0;
+        for z in z0 - REINFORCE_RADIUS..z1 + REINFORCE_RADIUS {
+            for x in x0 - REINFORCE_RADIUS..x1 + REINFORCE_RADIUS {
+                if let (Some(il), Some(iu)) = (ctx.at(x, yl, z), ctx.at(x, yu, z)) {
+                    if inside[il] && inside[iu] && !(ctx.fill[il] && ctx.fill[iu]) {
+                        hollow_cols += 1;
+                        for (i, y) in [(il, yl), (iu, yu)] {
+                            if !ctx.fill[i] {
+                                hollow.push(abs(x, y, z));
+                            }
+                        }
+                    }
+                }
+                let (cl, cu) = (abs(x, yl, z), abs(x, yu, z));
+                let (sl, su) = (grid.get(cl), grid.get(cu));
+                let (bl, bu) = (sl == CellState::Border, su == CellState::Border);
+                if bl || bu {
+                    border.extend([(bl, cl), (bu, cu)].into_iter().filter(|b| b.0).map(|b| b.1));
+                    border_cols += (sl != CellState::Outside && su != CellState::Outside) as u32;
+                }
+            }
+        }
+        hollow.sort_unstable();
+        hollow.dedup();
+        border.sort_unstable();
+        border.dedup();
+        out.push(if !hollow.is_empty() {
+            (v, ReinforcementKind::FillHollow, hollow, hollow_cols)
+        } else if !border.is_empty() {
+            (v, ReinforcementKind::ThinModel, border, border_cols)
+        } else {
+            let glue = (z0..z1).flat_map(|z| (x0..x1).map(move |x| abs(x, yu, z))).collect();
+            (v, ReinforcementKind::Glue, glue, 0)
+        });
+    }
+    out
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -1682,5 +1853,111 @@ mod tests {
         let (p, r) = run(&g, &LayoutConfig::default());
         check(&g, &p, &LayoutConfig::default().allowed, false);
         assert_eq!(r.loose_groups, 0);
+    }
+
+    fn covered_cells(p: &[BrickPiece]) -> HashSet<CellPos> {
+        p.iter().flat_map(|q| q.cells().collect::<Vec<_>>()).collect()
+    }
+
+    #[test]
+    fn beams_tie_columns_to_walls() {
+        let g = boxed([32, 30, 32]);
+        let cfg_of = |beam_every| LayoutConfig { hollow: Some(HollowLayout { beam_every, ..HollowLayout::default() }), ..LayoutConfig::default() };
+        let (p0, r0) = run(&g, &cfg_of(0));
+        let (p1, r1) = run(&g, &cfg_of(4));
+        let (_, rs) = run(&g, &LayoutConfig::default());
+        check(&g, &p1, &LayoutConfig::default().allowed, true);
+        let (c0, c1) = (covered_cells(&p0), covered_cells(&p1));
+        // el segundo nivel (y = 24) cae en el techo y no suma nada
+        assert_eq!((r0.beams, r1.beams), (0, 1));
+        assert!(c1.len() > c0.len() && c1.len() < g.count(CellState::Inside));
+        assert_eq!(c1.len() + r1.hollowed_cells, g.count(CellState::Inside));
+        assert!(r1.hollowed_cells > 0 && r1.hollowed_cells < r0.hollowed_cells);
+        assert_eq!(r1.loose_groups, 0);
+        assert!(r1.pieces > r0.pieces && r1.pieces < rs.pieces);
+        // sin vigas: igual que antes (la celda de viga queda vacía y la columna sigue)
+        assert!(!c0.contains(&[4, 13, 8]) && c1.contains(&[4, 13, 8]));
+        assert!(c0.contains(&[8, 13, 8]) && c1.contains(&[8, 13, 8]));
+        // en la capa media de cada nivel de vigas, cada columna interna llega a una pared
+        for y in [13] {
+            let mut seen: HashSet<CellPos> = HashSet::new();
+            let mut stack: Vec<CellPos> = (0..32).flat_map(|a| [[0, y, a], [31, y, a], [a, y, 0], [a, y, 31]]).filter(|c| c1.contains(c)).collect();
+            seen.extend(stack.iter().copied());
+            while let Some(c) = stack.pop() {
+                for d in [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]] {
+                    let q = [c[0] + d[0], y, c[2] + d[2]];
+                    if c1.contains(&q) && seen.insert(q) {
+                        stack.push(q);
+                    }
+                }
+            }
+            for cz in (8..24).step_by(8) {
+                for cx in (8..24).step_by(8) {
+                    assert!(seen.contains(&[cx, y, cz]) && seen.contains(&[cx + 1, y, cz + 1]), "columna ({cx}, {cz}) suelta en y={y}");
+                }
+            }
+        }
+        // sin vigas, la columna del centro no llega a la pared en esa capa
+        assert!(!c0.contains(&[12, 13, 8]) && c1.contains(&[12, 13, 8]));
+    }
+
+    /// Cuerpo hueco chico colgado de la esquina de uno grande, tocándose por pocos botones
+    fn hanging_slab() -> (BrickGrid, LayoutConfig) {
+        let g = grid_where([16, 30, 16], |x, y, z| (y < 12 && x < 8 && z < 8) || (y >= 12 && x < 14 && z < 14));
+        let hollow = HollowLayout { wall_studs: 2, floor_plates: 3, column_every: 0, ..HollowLayout::default() };
+        (g, LayoutConfig { hollow: Some(hollow), ..LayoutConfig::default() })
+    }
+
+    #[test]
+    fn hollow_weak_grip_gets_fill_proposal() {
+        let (g, cfg) = hanging_slab();
+        let (_, r) = run(&g, &cfg);
+        assert_eq!(r.loose_groups, 0);
+        assert_eq!(r.weak.len(), 1);
+        assert_eq!(r.reinforcements.len(), 1);
+        let re = &r.reinforcements[0];
+        assert_eq!((re.piece, re.kind), (r.weak[0], ReinforcementKind::FillHollow));
+        assert!(!re.cells.is_empty() && re.studs > 0);
+        assert!(re.cells.iter().all(|&c| g.get(c) == CellState::Inside));
+        // aplicado: baja el número de débiles y se llenan celdas
+        let (p2, r2) = run(&g, &LayoutConfig { apply_reinforcements: true, ..cfg.clone() });
+        check(&g, &p2, &cfg.allowed, true);
+        assert!(r2.weak.len() < r.weak.len());
+        assert_eq!(r2.loose_groups, 0);
+        assert!(r2.hollowed_cells < r.hollowed_cells);
+        assert!(r2.reinforcements.len() == r2.weak.len());
+        // determinista
+        assert_eq!(layout_interior(&g, &LayoutConfig { apply_reinforcements: true, ..cfg.clone() }).unwrap(), (p2, r2));
+    }
+
+    #[test]
+    fn solid_neck_gets_thin_or_glue() {
+        let mk = || grid_where([8, 9, 8], |x, y, z| y < 3 && x < 4 && z < 4 || y < 6 && x == 0 && z == 0 || y >= 6);
+        // sin borde: pegar
+        let (_, r) = run(&mk(), &LayoutConfig::default());
+        assert!(!r.weak.is_empty() && r.reinforcements.len() == r.weak.len());
+        assert!(r.reinforcements.iter().all(|x| x.kind == ReinforcementKind::Glue && x.studs == 0 && !x.cells.is_empty()));
+        // con borde junto a la unión: engrosar
+        let mut g = mk();
+        g.set([1, 5, 0], CellState::Border);
+        g.set([0, 5, 1], CellState::Border);
+        let (_, r) = run(&g, &LayoutConfig::default());
+        assert!(r.reinforcements.iter().any(|x| x.kind == ReinforcementKind::ThinModel && x.cells.contains(&[1, 5, 0]) && x.studs > 0));
+        assert!(r.reinforcements.iter().all(|x| x.kind != ReinforcementKind::FillHollow));
+        // sin débiles: lista vacía
+        let (_, r) = run(&boxed([8, 9, 8]), &LayoutConfig::default());
+        assert!(r.weak.is_empty() && r.reinforcements.is_empty());
+    }
+
+    #[test]
+    fn old_projects_still_load() {
+        let hl: HollowLayout = serde_json::from_str(r#"{"wall_studs":2,"floor_plates":6,"column_every":8}"#).unwrap();
+        assert_eq!((hl.beam_every, hl.beam_plates), (4, 3));
+        let mut v = serde_json::to_value(LayoutReport::default()).unwrap();
+        v.as_object_mut().unwrap().retain(|k, _| k != "reinforcements" && k != "beams");
+        let r: LayoutReport = serde_json::from_value(v).unwrap();
+        assert!(r.reinforcements.is_empty() && r.beams == 0);
+        let c: LayoutConfig = serde_json::from_str("{}").unwrap();
+        assert!(!c.apply_reinforcements);
     }
 }

@@ -163,6 +163,7 @@ import { AssemblyEditor } from "./components/layout/AssemblyEditor";
 import type { FabTab } from "./components/panels/Print3DPanel";
 import type { Print3DStepProps } from "./components/steps";
 import { isResinId, loadSlicerInfo, syncedPrep } from "./lib/machines";
+import { activeCalTarget, resolveSlicerTarget } from "./lib/slicerTarget";
 import { defaultResinPrep } from "./lib/resinPreview";
 import { defaultSlicer } from "./components/panels/SlicerSection";
 
@@ -353,7 +354,7 @@ import { defaultPrep, jointShapeConfig } from "./components/panels/PrintPrepPane
 import { prepPlateInput, prepPrinter } from "./components/panels/Print3DPanel";
 import type { ArticulatePanelProps } from "./components/panels/ArticulatePanel";
 import type { BricksPanelProps } from "./components/panels/BricksPanel";
-import { bricksProject, bricksView, restoreBricks } from "./lib/bricks";
+import { bricksProject, bricksView, pickBrick, restoreBricks } from "./lib/bricks";
 import { decodeRigMesh, gizmoPlacement, poseMatrices, turnFromGizmo, type RigView } from "./lib/articulatedPose";
 import { hingeTurnDeg, poseTurns, proposeJoints } from "./lib/articulatedProposals";
 import { applyJoints, bandOverlay, DEFAULT_MECHANISM, maxMechanismMm, measureBend, previewBand, straightenBand, suggestBand, type BandItem, type BandView, type V3 as BandV3 } from "./lib/articulated";
@@ -7000,6 +7001,7 @@ export const App: Component = () => {
     confirm: confirmAction,
     hasPieces: !!subdivideResult(),
     resin: isResinId(printPrep().slicer?.printer),
+    calTarget: activeCalTarget(resolveSlicerTarget(slicerInfo(), printPrep().slicer)),
     onStatus: setStatusMessage,
     onOpenTab: openPrintEditor,
     // Retocar una pieza: su pestaña de diseño queda activa y se pasa a Diseñar
@@ -10500,6 +10502,8 @@ export const App: Component = () => {
               onViewerReady={handleViewerReady}
               onFpsUpdate={setFps}
               onPlacementPick={handlePlacementPick}
+              brickPicking={bricksVisible()}
+              onBrickPick={(hit) => void pickBrick(hit)}
               nodePicking={["prepare", "materials"].includes(pipeline.workspace()?.id ?? "") && !animating()}
               onNodesPicked={pickNodes}
               facePicking={(faceMode() && materialEditorVisible() && materialEditorTab() === "materials" && !animating() && !displayQuad()) || (skinPicking() && !displayQuad())}

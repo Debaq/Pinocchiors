@@ -1,11 +1,11 @@
-import { Component, For, Show, createEffect, createSignal, on, onCleanup } from "solid-js";
+import { Component, For, Show, createEffect, createResource, createSignal, on, onCleanup } from "solid-js";
 import { clsx } from "clsx";
 import { Button, Checkbox, NumberInput, ProgressBar, Select, Slider } from "../ui";
 import * as Icons from "../icons";
 import { fmtNumber, t } from "../../lib/i18n";
 import { tBackend } from "../../lib/i18nBackend";
 import { save } from "../../lib/files";
-import type { CalTarget } from "../../lib/calibration";
+import { getCalibration, type CalTarget } from "../../lib/calibration";
 import type { ConfirmRequest } from "../layout/ConfirmDialog";
 import {
   BASIC_PALETTE,
@@ -16,6 +16,7 @@ import {
   bricksBuilt,
   bricksEditing,
   bricksJob,
+  bricksNeedsPlan,
   bricksSummary,
   bricksTarget,
   bricksViewOpts,
@@ -28,12 +29,18 @@ import {
   isListedShape,
   makePlates,
   openPiece,
+  paintPiece,
+  pickBrick,
+  pieceInfo,
+  bricksPicked,
+  setBricksPicked,
   partsCsv,
   partsList,
   planBricks,
   returnPiece,
   scaleKind,
   setBricksBuilt,
+  setBricksNeedsPlan,
   setBricksEditing,
   setBricksJob,
   setBricksSummary,
@@ -42,6 +49,7 @@ import {
   setBricksViewOpts,
   shapesFor,
   solveFit,
+  solveFitRound,
   systemFor,
   viewBricks,
   type BrickFit,
@@ -110,6 +118,41 @@ export const BricksPanel: Component<BricksPanelProps> = (props) => {
   const patch = (next: Partial<BrickJob>) => setBricksJob({ ...job(), ...next });
   const summary = bricksSummary;
 
+  // ── Encaje medido para esta impresora + filamento (calibración guardada) ──
+  const [measuredFrom, setMeasuredFrom] = createSignal<string | undefined>();
+  const [measured] = createResource(
+    () => props.calTarget,
+    (tgt) => getCalibration(tgt).then((v) => v.values.brick_stud_clearance?.value).catch(() => undefined),
+  );
+  const [measuredRound] = createResource(
+    () => props.calTarget,
+    (tgt) => getCalibration(tgt).then((v) => v.values.brick_round_extra?.value).catch(() => undefined),
+  );
+  let appliedKey = "";
+  createEffect(() => {
+    const tgt = props.calTarget;
+    const v = measured();
+    if (!tgt || v === undefined) {
+      setMeasuredFrom(undefined);
+      return;
+    }
+    const key = `${tgt.printer_id}|${tgt.machine}|${tgt.filament}|${v}`;
+    setMeasuredFrom(t("Encaje medido para {printer} + {filament}", { printer: tgt.printer_name, filament: tgt.filament.split("@")[0].trim() }));
+    if (key === appliedKey) return;
+    appliedKey = key;
+    if (bricksJob().fit.stud_clearance !== v) setBricksJob({ ...bricksJob(), fit: { ...bricksJob().fit, stud_clearance: v } });
+  });
+  let appliedRound = "";
+  createEffect(() => {
+    const tgt = props.calTarget;
+    const v = measuredRound();
+    if (!tgt || v === undefined) return;
+    const key = `${tgt.printer_id}|${tgt.machine}|${tgt.filament}|${v}`;
+    if (key === appliedRound) return;
+    appliedRound = key;
+    if (bricksJob().fit.round_extra !== v) setBricksJob({ ...bricksJob(), fit: { ...bricksJob().fit, round_extra: v } });
+  });
+
   // ── Vista previa (plan) ──
   let again = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -139,6 +182,12 @@ export const BricksPanel: Component<BricksPanelProps> = (props) => {
       setBusy(undefined);
     }
   };
+  // Un reparto guardado en el proyecto: la vista previa se recalcula sola una vez
+  createEffect(() => {
+    if (!bricksNeedsPlan() || summary()) return;
+    setBricksNeedsPlan(false);
+    setTimeout(() => void planNow(), 300);
+  });
   createEffect(
     on(
       [job, bricksTarget],
@@ -163,7 +212,7 @@ export const BricksPanel: Component<BricksPanelProps> = (props) => {
     }
     const handle = setTimeout(async () => {
       try {
-        const data = await viewBricks({ interior: o.interior, shell: o.shell, max_layer: o.layer, highlight: o.highlight });
+        const data = await viewBricks({ interior: o.interior, shell: o.shell, max_layer: o.layer, highlight: o.highlight, explode: o.explode });
         if (mine === viewSeq) setBricksView(data);
       } catch (e) {
         if (mine === viewSeq) {
@@ -174,6 +223,20 @@ export const BricksPanel: Component<BricksPanelProps> = (props) => {
     }, 120);
     onCleanup(() => clearTimeout(handle));
   });
+  // La pieza elegida en el visor: si el reparto cambia, se vuelve a leer (o se suelta si ya no está)
+  createEffect(
+    on(
+      summary,
+      () => {
+        const cur = bricksPicked();
+        if (!cur) return;
+        void pieceInfo(cur.id)
+          .then((p) => setBricksPicked(p ?? undefined))
+          .catch(() => setBricksPicked(undefined));
+      },
+      { defer: true },
+    ),
+  );
   const view = bricksViewOpts;
   const setView = (patch: Partial<ReturnType<typeof bricksViewOpts>>) => setBricksViewOpts({ ...view(), ...patch });
   const topLayer = () => Math.max(0, (summary()?.grid.plates ?? 1) - 1);
@@ -324,7 +387,7 @@ export const BricksPanel: Component<BricksPanelProps> = (props) => {
   };
   const hollow = () => job().layout.hollow;
   const setHollow = (h: Partial<NonNullable<ReturnType<typeof hollow>>> | null) =>
-    patch({ layout: { ...job().layout, hollow: h === null ? null : { wall_studs: 2, floor_plates: 6, column_every: 8, ...hollow(), ...h } } });
+    patch({ layout: { ...job().layout, hollow: h === null ? null : { wall_studs: 2, floor_plates: 6, column_every: 8, beam_every: 4, beam_plates: 3, ...hollow(), ...h } } });
   const interiorTab = () => (
     <div class="space-y-4">
       <Section title={t("Piezas disponibles")}>
@@ -364,7 +427,11 @@ export const BricksPanel: Component<BricksPanelProps> = (props) => {
               <NumberInput label={t("Pared")} suffix={t("botones")} value={h().wall_studs} min={1} step={1} onChange={(v) => setHollow({ wall_studs: Math.max(1, Math.round(v)) })} />
               <NumberInput label={t("Piso y techo")} suffix={t("placas")} value={h().floor_plates} min={3} step={3} onChange={(v) => setHollow({ floor_plates: Math.max(3, Math.round(v)) })} />
               <NumberInput label={t("Columna cada")} suffix={t("botones")} value={h().column_every} min={0} step={1} onChange={(v) => setHollow({ column_every: Math.max(0, Math.round(v)) })} />
+              <NumberInput label={t("Vigas cada")} suffix={t("ladrillos de alto")} value={h().beam_every ?? 4} min={0} step={1} onChange={(v) => setHollow({ beam_every: Math.max(0, Math.round(v)) })} />
+              <NumberInput label={t("Alto de la viga")} suffix={t("placas")} value={h().beam_plates ?? 3} min={1} step={1} onChange={(v) => setHollow({ beam_plates: Math.max(1, Math.round(v)) })} />
               <Note>{t("Con 6 placas de piso y techo, dos cursos de ladrillos se cruzan y quedan trabados. 0 = sin columnas.")}</Note>
+              <Note>{t("Las vigas unen las columnas entre sí y con las paredes. 0 = sin vigas.")}</Note>
+              <Checkbox small label={t("Rellenar donde el agarre es débil")} checked={!!job().layout.apply_reinforcements} onChange={(v) => patch({ layout: { ...job().layout, apply_reinforcements: v } })} hint={t("Vuelve a llenar el hueco junto a las uniones que cuelgan de pocos botones")} />
             </div>
           )}
         </Show>
@@ -381,6 +448,18 @@ export const BricksPanel: Component<BricksPanelProps> = (props) => {
             </Show>
             <Show when={s().layout.weak.length > 0}>
               <Note tone="warn">{t("{n} piezas con agarre débil (cuelgan de poco)", { n: s().layout.weak.length })}</Note>
+            </Show>
+            <Show when={(s().layout.reinforcements ?? []).filter((r) => r.kind === "fill_hollow").length}>
+              {(n) => <Note>{t("{n} uniones débiles se arreglan rellenando el hueco: activa «Rellenar donde el agarre es débil»", { n: n() })}</Note>}
+            </Show>
+            <Show when={(s().layout.reinforcements ?? []).filter((r) => r.kind === "thin_model").length}>
+              {(n) => <Note>{t("{n} uniones débiles están en zonas finas del modelo: conviene engrosarlo ahí o pegar", { n: n() })}</Note>}
+            </Show>
+            <Show when={(s().layout.reinforcements ?? []).filter((r) => r.kind === "glue").length}>
+              {(n) => <Note>{t("{n} uniones débiles no tienen arreglo con piezas: conviene pegarlas", { n: n() })}</Note>}
+            </Show>
+            <Show when={(s().layout.beams ?? 0) > 0}>
+              <p class="text-[11px] text-text-muted">{t("{n} niveles de vigas", { n: s().layout.beams ?? 0 })}</p>
             </Show>
             <Note tone={s().layout.stable ? "ok" : "warn"}>
               {s().layout.stable ? t("Estabilidad: el centro de peso cae sobre la base") : t("Estabilidad: el centro de peso cae fuera de la base, el modelo puede volcar")}
@@ -444,6 +523,12 @@ export const BricksPanel: Component<BricksPanelProps> = (props) => {
   // ── Colores ──
   const colors = () => job().palette.colors;
   const setColors = (list: BrickJob["palette"]["colors"]) => patch({ palette: { colors: list } });
+  const [paintColor, setPaintColor] = createSignal(0);
+  const [paintId, setPaintId] = createSignal(1);
+  const painted = () =>
+    Object.entries(job().overrides.pieces)
+      .map(([id, ci]) => [Number(id), ci] as [number, number])
+      .sort((a, b) => a[0] - b[0]);
   const colorsTab = () => (
     <div class="space-y-4">
       <Section title={t("Paleta")}>
@@ -478,6 +563,46 @@ export const BricksPanel: Component<BricksPanelProps> = (props) => {
           </Show>
         </div>
       </Section>
+      <Show when={colors().length > 0}>
+        <Section title={t("Pintar a mano")}>
+          <Note>{t("Elige un color y el número de una pieza propia: ese color le gana al de la superficie.")}</Note>
+          <div class="flex flex-wrap gap-1">
+            <For each={colors()}>
+              {(c, i) => (
+                <button
+                  type="button"
+                  class={clsx("h-5 w-5 rounded-sm border", paintColor() === i() ? "border-orange ring-1 ring-orange" : "border-border")}
+                  style={{ background: rgbHex(c.rgb) }}
+                  title={c.name}
+                  aria-label={c.name}
+                  onClick={() => setPaintColor(i())}
+                />
+              )}
+            </For>
+          </div>
+          <div class="flex items-end gap-1">
+            <div class="flex-1">
+              <NumberInput label={t("Pieza número")} value={paintId()} min={1} step={1} onChange={(v) => setPaintId(Math.max(1, Math.round(v)))} />
+            </div>
+            <Button size="sm" variant="default" disabled={paintColor() >= colors().length} onClick={() => paintPiece(paintId(), paintColor())}>
+              {t("Pintar")}
+            </Button>
+          </div>
+          <Show when={painted().length > 0}>
+            <For each={painted()}>
+              {([id, ci]) => (
+                <div class="flex items-center gap-2 text-[11px] text-text">
+                  <span class="h-3 w-3 shrink-0 rounded-sm border border-border" style={{ background: colors()[ci] ? rgbHex(colors()[ci].rgb) : "transparent" }} />
+                  <span class="flex-1 truncate">{t("Pieza {n}", { n: id })} · {colors()[ci]?.name ?? t("color quitado")}</span>
+                  <Button size="sm" variant="ghost" onClick={() => paintPiece(id, null)}>
+                    {t("Quitar")}
+                  </Button>
+                </div>
+              )}
+            </For>
+          </Show>
+        </Section>
+      </Show>
       <Section title={t("Interior")}>
         <div class="flex items-center gap-2">
           <input type="color" class="h-6 w-8 shrink-0 cursor-pointer rounded border border-border bg-transparent p-0" value={rgbHex(job().interior_color)} onInput={(e) => patch({ interior_color: hexRgb(e.currentTarget.value) })} />
@@ -511,6 +636,21 @@ export const BricksPanel: Component<BricksPanelProps> = (props) => {
   const [strip, setStrip] = createSignal<StripView | undefined>();
   const [chosen, setChosen] = createSignal<number>(0);
   const [saved, setSaved] = createSignal<boolean | undefined>();
+  const [chosenRound, setChosenRound] = createSignal<number>(0);
+  const pickRound = async () => {
+    const n = chosenRound();
+    if (!n) return;
+    setBusy("other");
+    try {
+      const r = await solveFitRound(system(), props.resin, fit(), n, props.calTarget ?? null);
+      setFit({ round_extra: r.fit.round_extra });
+      props.onStatus(r.saved ? t("Encaje guardado para tu impresora y filamento") : t("Encaje aplicado a este modelo"));
+    } catch (e) {
+      setError(tBackend(String(e)));
+    } finally {
+      setBusy(undefined);
+    }
+  };
   createEffect(
     on(
       [() => system(), () => props.resin],
@@ -593,6 +733,23 @@ export const BricksPanel: Component<BricksPanelProps> = (props) => {
               <Button size="sm" fullWidth variant="default" disabled={!chosen() || busy() !== undefined} onClick={() => void pickPosition()}>
                 {t("Usar esta posición")}
               </Button>
+              <p class="text-[11px] text-text-muted">{t("¿Cuál posición de huecos redondos calzó? (los de las piezas de la cáscara)")}</p>
+              <div class="flex flex-wrap gap-1">
+                <For each={st().positions}>
+                  {([n]) => (
+                    <button
+                      type="button"
+                      class={clsx("rounded border px-2 py-1 text-[11px] transition-colors", chosenRound() === n ? "border-orange bg-orange/15 text-orange" : "border-border text-text-muted hover:border-orange/60 hover:text-text")}
+                      onClick={() => setChosenRound(n)}
+                    >
+                      {n}
+                    </button>
+                  )}
+                </For>
+              </div>
+              <Button size="sm" fullWidth variant="default" disabled={!chosenRound() || busy() !== undefined} onClick={() => void pickRound()}>
+                {t("Usar esta posición para la cáscara")}
+              </Button>
               <Show when={saved() !== undefined}>
                 <Note tone={saved() ? "ok" : undefined}>
                   {saved() ? t("Guardado como ajuste «Encajes» de tu impresora y filamento.") : t("Aplicado a este modelo. Elige una impresora y un filamento en «Poner a punto» para guardarlo.")}
@@ -603,7 +760,9 @@ export const BricksPanel: Component<BricksPanelProps> = (props) => {
         </Show>
       </Section>
       <Section title={t("Valores del encaje")}>
+        <Show when={measuredFrom()}>{(m) => <Note tone="ok">{m()}</Note>}</Show>
         <NumberInput label={t("Holgura del botón")} suffix="mm" value={fit().stud_clearance} min={-0.5} max={0.5} step={0.025} onChange={(v) => setFit({ stud_clearance: v })} />
+        <NumberInput label={t("Holgura de más en la cáscara")} suffix="mm" value={fit().round_extra ?? 0.05} min={-0.3} max={0.5} step={0.025} onChange={(v) => setFit({ round_extra: v })} />
         <NumberInput label={t("Agujeros que salen chicos")} suffix="mm" value={fit().hole_comp} min={0} max={0.5} step={0.025} onChange={(v) => setFit({ hole_comp: Math.max(0, v) })} />
         <NumberInput label={t("Contornos que salen anchos")} suffix="mm" value={fit().contour_comp} min={0} max={0.3} step={0.025} onChange={(v) => setFit({ contour_comp: Math.max(0, v) })} />
         <NumberInput label={t("Bisel de la base")} suffix="mm" value={fit().base_chamfer} min={0} max={1} step={0.05} onChange={(v) => setFit({ base_chamfer: Math.max(0, v) })} />
@@ -637,6 +796,7 @@ export const BricksPanel: Component<BricksPanelProps> = (props) => {
   const [stepIndex, setStepIndex] = createSignal(0);
   const [perStep, setPerStep] = createSignal(8);
   const [withStandard, setWithStandard] = createSignal(true);
+  const [byColor, setByColor] = createSignal(false);
   const guard = async (task: () => Promise<void>) => {
     setBusy("other");
     setError(undefined);
@@ -680,7 +840,7 @@ export const BricksPanel: Component<BricksPanelProps> = (props) => {
     if (!bricksBuilt()) return;
     setBusy("other");
     try {
-      const ok = await props.applyPieces(t("Crear placas de ladrillos"), t("Preparando las piezas para imprimir..."), () => makePlates(withStandard()));
+      const ok = await props.applyPieces(t("Crear placas de ladrillos"), t("Preparando las piezas para imprimir..."), () => makePlates(withStandard(), byColor() && colors().length > 0));
       if (ok) {
         props.onStatus(t("Piezas listas para las placas"));
         props.onOpenTab("plates");
@@ -827,9 +987,10 @@ export const BricksPanel: Component<BricksPanelProps> = (props) => {
               <div class="max-h-48 overflow-y-auto space-y-0.5 pr-1">
                 <For each={p().lines}>
                   {(l) => (
+                    <div class="flex items-center gap-1">
                     <button
                       type="button"
-                      class="flex w-full items-center gap-2 rounded px-0.5 text-left text-[11px] text-text hover:bg-surface/50"
+                      class="flex min-w-0 flex-1 items-center gap-2 rounded px-0.5 text-left text-[11px] text-text hover:bg-surface/50"
                       title={t("Piezas {list}", { list: l.ids.join(", ") })}
                       onClick={() => {
                         if (l.ids.length) setPieceId(l.ids[0]);
@@ -840,6 +1001,18 @@ export const BricksPanel: Component<BricksPanelProps> = (props) => {
                       <span class="flex-1 truncate">{l.label}</span>
                       <span class="font-mono text-text-dim">{l.count}</span>
                     </button>
+                    <Show when={!l.standard && colors().length > 0}>
+                      <div class="w-24 shrink-0">
+                        <Select
+                          options={[{ value: "-", label: t("Sin pintar") }, ...colors().map((c, i) => ({ value: String(i), label: c.name }))]}
+                          value={l.ids.length > 0 && l.ids.every((id) => job().overrides.pieces[String(id)] === job().overrides.pieces[String(l.ids[0])]) && job().overrides.pieces[String(l.ids[0])] !== undefined ? String(job().overrides.pieces[String(l.ids[0])]) : "-"}
+                          onChange={(v) => {
+                            for (const id of l.ids) paintPiece(id, v === "-" ? null : Number(v));
+                          }}
+                        />
+                      </div>
+                    </Show>
+                    </div>
                   )}
                 </For>
               </div>
@@ -879,6 +1052,9 @@ export const BricksPanel: Component<BricksPanelProps> = (props) => {
       </Section>
       <Section title={t("Placas de impresión")}>
         <Checkbox small label={t("Imprimir también los ladrillos estándar")} checked={withStandard()} onChange={setWithStandard} hint={t("Desmárcalo si los ladrillos estándar los compras: salen solo las piezas de la cáscara")} />
+        <Show when={colors().length > 0}>
+          <Checkbox small label={t("Una placa por color")} checked={byColor()} onChange={setByColor} hint={t("Las piezas del mismo color quedan juntas y con el nombre del color en su etiqueta")} />
+        </Show>
         <Button size="sm" fullWidth variant="default" disabled={!bricksBuilt() || busy() !== undefined} onClick={() => void makePlatesNow()}>
           {t("Crear placas")}
         </Button>
@@ -922,6 +1098,37 @@ export const BricksPanel: Component<BricksPanelProps> = (props) => {
               value={view().layer ?? topLayer()}
               onChange={(v) => setView({ layer: v >= topLayer() ? null : v })}
             />
+            <Slider inline label={t("Separar")} min={0} max={1} step={0.05} value={view().explode} onChange={(v) => setView({ explode: v })} />
+          </div>
+        )}
+      </Show>
+      <Show when={bricksPicked()}>
+        {(p) => (
+          <div class="space-y-1 rounded border border-border px-2 py-1.5">
+            <div class="flex items-center gap-1">
+              <span class="h-3 w-3 shrink-0 rounded-sm border border-border" style={{ background: p().color ? rgbHex(p().color!) : "transparent" }} />
+              <p class="flex-1 truncate text-[11px] text-text">
+                {t("Pieza {n}", { n: p().id })} ·{" "}
+                {p().standard ? t("estándar {a}×{b}", { a: p().studs![0], b: p().studs![1] }) : t("de cáscara, {n} celdas", { n: p().cells })}
+              </p>
+              <button type="button" class="px-1 text-text-dim hover:text-red" title={t("Quitar la selección")} aria-label={t("Quitar la selección")} onClick={() => void pickBrick(null)}>
+                <Icons.X size={12} />
+              </button>
+            </div>
+            <p class="text-[11px] text-text-muted">
+              {t("Capa {n}", { n: p().layer })} ·{" "}
+              {p().locked || p().retouched ? t("fijada") : p().blocked ? t("bloqueada") : p().loose ? t("suelta") : t("se arma sola")}
+            </p>
+            <Show when={colors().length > 0}>
+              <Select
+                options={[{ value: "-", label: t("Sin pintar") }, ...colors().map((c, i) => ({ value: String(i), label: c.name }))]}
+                value={job().overrides.pieces[String(p().id)] !== undefined ? String(job().overrides.pieces[String(p().id)]) : "-"}
+                onChange={(v) => paintPiece(p().id, v === "-" ? null : Number(v))}
+              />
+            </Show>
+            <Button size="sm" fullWidth variant="default" icon={<Icons.CubeFocus size={14} />} disabled={busy() !== undefined} onClick={() => void retouch(p().id)}>
+              {t("Retocar en Diseñar")}
+            </Button>
           </div>
         )}
       </Show>

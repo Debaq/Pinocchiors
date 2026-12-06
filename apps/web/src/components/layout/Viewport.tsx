@@ -33,6 +33,10 @@ export interface ViewportProps {
   onFpsUpdate?: (fps: number) => void;
   /** Clic al orientar (plano candidato o punto de la superficie) */
   onPlacementPick?: (pick: PlacementPick) => void;
+  /** Vista previa de ladrillos: el clic elige una pieza (`null` = el vacío) */
+  onBrickPick?: (hit: { point: [number, number, number]; normal: [number, number, number] } | null) => void;
+  /** Elegir piezas de la vista previa de ladrillos con el clic */
+  brickPicking?: boolean;
   /** Doble clic sobre la malla: su nodo del archivo */
   onNodePicked?: (node: number) => void;
   onNodesPicked?: (nodes: number[], mode: "set" | "add" | "remove" | "toggle") => void;
@@ -178,6 +182,7 @@ export const Viewport: Component<ViewportProps> = (props) => {
       viewer.setCallbacks({
         onFpsUpdate: props.onFpsUpdate,
         onPlacementPick: (pick) => props.onPlacementPick?.(pick),
+        onBrickPick: (hit) => props.onBrickPick?.(hit),
         onBandMoved: (index, center, normal) => props.onBandMoved?.(index, center, normal),
         onArticulatedRotate: (joint, q, done) => props.onArticulatedRotate?.(joint, q, done),
         onNodePicked: (node) => props.onNodePicked?.(node),
@@ -277,6 +282,10 @@ export const Viewport: Component<ViewportProps> = (props) => {
   // Orientación: planos candidatos o clic en la superficie
   createEffect(() => {
     viewer?.setPlacementMode(props.placementMode ?? null, props.floorCandidates ?? []);
+  });
+
+  createEffect(() => {
+    viewer?.setBrickPicking(!!props.brickPicking);
   });
 
   // Planos de corte que se están eligiendo

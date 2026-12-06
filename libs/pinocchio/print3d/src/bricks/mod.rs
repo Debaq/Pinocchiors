@@ -19,6 +19,7 @@
 //! mide un botón en X, una placa en Y y un botón en Z.
 
 mod colors;
+mod engrave;
 mod layout;
 mod output;
 mod parts;
@@ -31,6 +32,8 @@ mod voxel;
 
 #[allow(unused_imports)]
 pub use colors::*;
+#[allow(unused_imports)]
+pub use engrave::*;
 #[allow(unused_imports)]
 pub use layout::*;
 #[allow(unused_imports)]
