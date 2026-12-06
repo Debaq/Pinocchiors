@@ -38,8 +38,9 @@
 //! quien llama y la pasa a [`build_shell_with`]; [`check_retouched`] revisa que
 //! siga calzando con sus vecinas.
 //!
-//! Lo que esta versión no hace: cortar siguiendo las aristas del modelo, ni encajes laterales para piezas que quedan sin botones (se
-//! informan como sueltas, para pegar).
+//! - Las piezas no doblan aristas vivas (`follow_edges`): el corte cae junto a la arista.
+//! - Una pieza que queda sin botones y puede entrar de lado lleva una espiga
+//!   lateral hacia su vecina (`side_pegs`); si no hay cómo, se informa como suelta, para pegar.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -95,11 +96,15 @@ pub struct ShellConfig {
     pub stud_margin: Real,
     /// Número de la primera pieza (después de las del interior)
     pub first_id: u32,
+    /// Cortar las piezas por las aristas del modelo: ninguna pieza dobla una arista viva
+    pub follow_edges: bool,
+    /// Espiga lateral para las piezas que quedan sin botones (entran de lado)
+    pub side_pegs: bool,
 }
 
 impl Default for ShellConfig {
     fn default() -> Self {
-        Self { band_plates: 3, max_studs: 4, min_grip: 1, joint_gap: 0.1, round_socket_extra: 0.05, stud_margin: 0.6, first_id: 1 }
+        Self { band_plates: 3, max_studs: 4, min_grip: 1, joint_gap: 0.1, round_socket_extra: 0.05, stud_margin: 0.6, first_id: 1, follow_edges: true, side_pegs: true }
     }
 }
 
@@ -112,6 +117,19 @@ pub struct StudLink {
     pub lower: u32,
     /// Pieza de arriba (la que lleva el hueco)
     pub upper: u32,
+}
+
+/// Una espiga lateral: sujeta una pieza que quedó sin botones y entra de lado
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SideLink {
+    /// Celda de la pieza que lleva la espiga
+    pub cell: CellPos,
+    /// Hacia dónde apunta la espiga (un botón en X o en Z): ahí está la pieza que la recibe
+    pub dir: CellPos,
+    /// Pieza que lleva la espiga (entra de lado, al final)
+    pub piece: u32,
+    /// Pieza que lleva el agujero
+    pub into: u32,
 }
 
 /// Una pieza de la cáscara antes de darle forma
@@ -175,6 +193,9 @@ pub struct ShellPlan {
     /// rejilla cambió) o pisan a otra: esta vez se repartieron solas
     #[serde(default)]
     pub stale: Vec<u32>,
+    /// Espigas laterales de las piezas sin botones
+    #[serde(default)]
+    pub side_links: Vec<SideLink>,
 }
 
 /// Resumen de la cáscara ya construida
@@ -194,6 +215,9 @@ pub struct ShellReport {
     pub empty: usize,
     /// Volumen total de la cáscara (mm³)
     pub volume: Real,
+    /// Espigas laterales puestas
+    #[serde(default)]
+    pub side_pegs: usize,
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -308,6 +332,110 @@ pub fn prepare_grid(mesh: &Mesh, grid: &mut BrickGrid, cfg: &ShellConfig) -> Res
 // REPARTO EN PIEZAS
 // ═══════════════════════════════════════════════════════════════════════════
 
+/// Radio y largo de la espiga lateral: cabe en el alto de una placa
+fn side_peg(system: &BrickSystem) -> (Real, Real) {
+    (0.32 * system.plate_height, 0.3 * system.pitch)
+}
+
+/// Zonas de la superficie separadas por aristas vivas: a cada celda de borde le
+/// toca el número de su zona. Dos celdas vecinas son de la misma zona si la
+/// superficie mira casi hacia el mismo lado en las dos (menos de 30°); las
+/// celdas que quedan sobre una arista se van con la zona vecina.
+fn edge_regions(solid: &Solid, grid: &BrickGrid) -> HashMap<CellPos, i32> {
+    let size = grid.system.cell_size();
+    let step = 0.5 * size[0].min(size[1]);
+    let mut sum: HashMap<CellPos, [Real; 3]> = HashMap::new();
+    for t in &solid.tris {
+        let (e1, e2) = ([0, 1, 2].map(|k| t[1][k] - t[0][k]), [0, 1, 2].map(|k| t[2][k] - t[0][k]));
+        let n = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+        let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+        if len < 1e-12 {
+            continue;
+        }
+        let longest = [e1, e2, [0, 1, 2].map(|k| e2[k] - e1[k])].iter().map(|e| (e[0] * e[0] + e[1] * e[1] + e[2] * e[2]).sqrt()).fold(0.0, Real::max);
+        let s = ((longest / step).ceil() as usize).clamp(1, 24);
+        for i in 0..s {
+            for j in 0..(s - i) {
+                // centro de cada triangulito, corrido un pelo hacia dentro del modelo
+                let (u, v) = ((i as Real + 1.0 / 3.0) / s as Real, (j as Real + 1.0 / 3.0) / s as Real);
+                let c: CellPos = [0, 1, 2].map(|k| {
+                    let p = t[0][k] + e1[k] * u + e2[k] * v - n[k] / len * 1e-6 * size[k];
+                    ((p - grid.origin[k]) / size[k]).floor() as i32
+                });
+                if grid.get(c) == CellState::Border {
+                    let acc = sum.entry(c).or_insert([0.0; 3]);
+                    for k in 0..3 {
+                        acc[k] += n[k] / (s * s) as Real;
+                    }
+                }
+            }
+        }
+    }
+    let normal: HashMap<CellPos, [Real; 3]> = sum
+        .into_iter()
+        .filter_map(|(c, n)| {
+            let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+            (len > 1e-12).then(|| (c, n.map(|v| v / len)))
+        })
+        .collect();
+    let dot = |a: &[Real; 3], b: &[Real; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let mut cells: Vec<CellPos> = grid.cells_in(CellState::Border).collect();
+    cells.sort_by_key(|c| [c[1], c[2], c[0]]);
+    // Celdas lisas: casi todos sus vecinos miran hacia el mismo lado
+    let flat: HashSet<CellPos> = cells
+        .iter()
+        .copied()
+        .filter(|c| {
+            let Some(n) = normal.get(c) else { return false };
+            let near: Vec<&[Real; 3]> = AROUND.iter().filter_map(|&d| normal.get(&add(*c, d))).collect();
+            !near.is_empty() && near.iter().filter(|m| dot(n, m) > 0.906).count() * 3 >= near.len() * 2
+        })
+        .collect();
+    let mut region: HashMap<CellPos, i32> = HashMap::new();
+    let mut next = 0;
+    for &start in &cells {
+        if !flat.contains(&start) || region.contains_key(&start) {
+            continue;
+        }
+        let (mut members, mut stack) = (vec![start], vec![start]);
+        region.insert(start, next);
+        while let Some(c) = stack.pop() {
+            for d in AROUND {
+                let m = add(c, d);
+                if flat.contains(&m) && !region.contains_key(&m) && dot(&normal[&c], &normal[&m]) > 0.866 {
+                    region.insert(m, next);
+                    members.push(m);
+                    stack.push(m);
+                }
+            }
+        }
+        if members.len() < 4 {
+            members.iter().for_each(|m| {
+                region.remove(m);
+            });
+        } else {
+            next += 1;
+        }
+    }
+    // El resto (aristas, celdas sin superficie, zonas mínimas) se va con la zona vecina
+    let mut front: Vec<CellPos> = cells.iter().copied().filter(|c| region.contains_key(c)).collect();
+    while !front.is_empty() {
+        let mut grown = Vec::new();
+        for c in front {
+            for d in AROUND {
+                let m = add(c, d);
+                if grid.get(m) == CellState::Border && !region.contains_key(&m) {
+                    region.insert(m, region[&c]);
+                    grown.push(m);
+                }
+            }
+        }
+        grown.sort_by_key(|c| [c[1], c[2], c[0]]);
+        front = grown;
+    }
+    region
+}
+
 /// Dueño de una celda mientras se reparte
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Who {
@@ -340,6 +468,8 @@ struct Planner<'a> {
     fixed: Vec<Fixed>,
     stud_ok: &'a dyn Fn(CellPos) -> bool,
     tag: &'a dyn Fn(CellPos) -> i32,
+    /// Zona entre aristas: corta las piezas, pero no impide juntar las chicas
+    soft: &'a dyn Fn(CellPos) -> i32,
     stud_cache: HashMap<CellPos, bool>,
 }
 
@@ -353,7 +483,7 @@ impl Planner<'_> {
         let m = self.cfg.max_studs.max(1) as i32;
         let band = self.band(c[1]);
         let shift = if band.rem_euclid(2) == 1 { m / 2 } else { 0 };
-        [band, (c[0] + shift).div_euclid(m), (c[2] + shift).div_euclid(m), (self.tag)(c)]
+        [band, (c[0] + shift).div_euclid(m), (c[2] + shift).div_euclid(m), (self.tag)(c).wrapping_mul(100_003).wrapping_add((self.soft)(c))]
     }
 
     /// Si entre la celda `upper` y la de abajo hay botón
@@ -556,11 +686,13 @@ fn group(
     stud_ok: &dyn Fn(CellPos) -> bool,
     has_model: &dyn Fn(CellPos) -> bool,
     tag: &dyn Fn(CellPos) -> i32,
+    soft: &dyn Fn(CellPos) -> i32,
+    side_ok: &dyn Fn(CellPos, CellPos) -> bool,
 ) -> Result<ShellPlan> {
     if cfg.band_plates == 0 || cfg.max_studs == 0 {
         return Err(Print3dError::InvalidConfig("la franja y el lado máximo de la cáscara van desde 1".into()));
     }
-    let mut p = Planner { grid, cfg: *cfg, owner: HashMap::new(), drafts: Vec::new(), fixed: Vec::new(), stud_ok, tag, stud_cache: HashMap::new() };
+    let mut p = Planner { grid, cfg: *cfg, owner: HashMap::new(), drafts: Vec::new(), fixed: Vec::new(), stud_ok, tag, soft, stud_cache: HashMap::new() };
     for (i, piece) in interior.iter().enumerate() {
         for c in piece.cells() {
             p.owner.insert(c, Who::Brick(i));
@@ -655,10 +787,53 @@ fn group(
     }
     links.sort_by_key(|l| [l.cell[1], l.cell[2], l.cell[0]]);
     links.dedup();
+    // Espigas laterales: una pieza sin ningún botón que puede salir de lado sin
+    // chocar con nada entra de lado, con una o dos espigas hacia su vecina
+    let mut side_links: Vec<SideLink> = Vec::new();
+    if cfg.side_pegs {
+        let linked: HashSet<u32> = links.iter().flat_map(|l| [l.lower, l.upper]).collect();
+        let mut hosts: HashSet<u32> = HashSet::new();
+        let reach = grid.size[0].max(grid.size[2]) as i32 + 2;
+        for &i in &order {
+            let id = ids[&i];
+            if !loose.contains(&id) || linked.contains(&id) || hosts.contains(&id) || p.drafts[i].locked.is_some() {
+                continue;
+            }
+            let all: Vec<CellPos> = p.drafts[i].cells.iter().chain(&p.drafts[i].slivers).copied().collect();
+            for out in SIDES {
+                let free = all.iter().all(|&c| (1..=reach).all(|k| p.owner.get(&[c[0] + out[0] * k, c[1], c[2] + out[2] * k]).is_none_or(|&w| w == Who::Shell(i))));
+                if !free {
+                    continue;
+                }
+                let dir = [-out[0], 0, -out[2]];
+                let side: HashSet<u32> = side_links.iter().map(|l| l.piece).collect();
+                let found: Vec<(CellPos, u32)> = p.drafts[i]
+                    .cells
+                    .iter()
+                    .filter_map(|&c| match p.owner.get(&add(c, dir)) {
+                        Some(&Who::Shell(j)) if j != i && !side.contains(&ids[&j]) && side_ok(c, dir) => Some((c, ids[&j])),
+                        _ => None,
+                    })
+                    .collect();
+                if let Some(&(first, into)) = found.first() {
+                    let mut picks = vec![(first, into)];
+                    if let Some(&last) = found.last().filter(|l| l.0 != first) {
+                        picks.push(last);
+                    }
+                    for (cell, into) in picks {
+                        side_links.push(SideLink { cell, dir, piece: id, into });
+                        hosts.insert(into);
+                    }
+                    break;
+                }
+            }
+        }
+        loose.retain(|id| !side_links.iter().any(|l| l.piece == *id));
+    }
     let mut blocked: Vec<u32> = stuck.iter().map(|i| ids[i]).collect();
     blocked.sort_unstable();
     let pieces = order.iter().map(|&i| ShellDraft { id: ids[&i], cells: p.drafts[i].cells.clone(), slivers: p.drafts[i].slivers.clone(), locked: p.drafts[i].locked.is_some() }).collect();
-    Ok(ShellPlan { pieces, links, loose, blocked, splits, stale })
+    Ok(ShellPlan { pieces, links, loose, blocked, splits, stale, side_links })
 }
 
 /// Reparte las celdas de borde en piezas. Es rápido: sirve para la vista previa.
@@ -687,7 +862,33 @@ pub fn plan_shell_locked(mesh: &Mesh, grid: &BrickGrid, interior: &[BrickPiece],
             solid.inside([m.x() + size[0] * f[0], m.y() + size[1] * f[1], m.z() + size[2] * f[2]])
         })
     };
-    group(grid, interior, cfg, locked, &|c| stud_fits(&solid, grid, c, cfg.stud_margin), &has_model, &|c| colors.get(&c).map_or(-1, |&i| i as i32))
+    let regions = if cfg.follow_edges { edge_regions(&solid, grid) } else { HashMap::new() };
+    let side_ok = |c: CellPos, dir: CellPos| {
+        let (r, len) = side_peg(&grid.system);
+        let m = grid.cell_center(c);
+        let face = [m.x() + dir[0] as Real * size[0] * 0.5, m.y(), m.z() + dir[2] as Real * size[2] * 0.5];
+        let around = r + cfg.stud_margin * grid.system.factor() * 0.5;
+        [-0.3 * size[0], len + 0.3 * grid.system.factor()].iter().all(|&t| {
+            let at = [face[0] + dir[0] as Real * t, face[1], face[2] + dir[2] as Real * t];
+            solid.inside(at)
+                && (0..8).all(|k| {
+                    let a = std::f64::consts::TAU * k as Real / 8.0;
+                    // el círculo va en el plano que cruza a la espiga
+                    solid.inside([at[0] + dir[2].abs() as Real * around * a.cos(), at[1] + around * a.sin(), at[2] + dir[0].abs() as Real * around * a.cos()])
+                })
+        })
+    };
+    group(
+        grid,
+        interior,
+        cfg,
+        locked,
+        &|c| stud_fits(&solid, grid, c, cfg.stud_margin),
+        &has_model,
+        &|c| colors.get(&c).map_or(-1, |&i| i as i32),
+        &|c| regions.get(&c).copied().unwrap_or(-1),
+        &side_ok,
+    )
 }
 
 /// Orden para armar todo el modelo: de abajo hacia arriba, cada pieza después
@@ -732,7 +933,11 @@ pub fn assembly_order(interior: &[BrickPiece], plan: &ShellPlan) -> Vec<u32> {
     let mut rest: Vec<(i32, u32)> = bottom.iter().filter(|(id, _)| !placed.contains(id)).map(|(&id, &b)| (b, id)).collect();
     rest.sort_unstable();
     order.extend(rest.into_iter().map(|(_, id)| id));
-    order
+    // Las que entran de lado van al final, cuando su vecina ya está puesta
+    let side: HashSet<u32> = plan.side_links.iter().map(|l| l.piece).collect();
+    let (mut first, last): (Vec<u32>, Vec<u32>) = order.into_iter().partition(|id| !side.contains(id));
+    first.extend(last);
+    first
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -817,6 +1022,17 @@ pub fn build_shell_with(
         studs_of.entry(l.lower).or_default().push(l.cell);
         sockets_of.entry(l.upper).or_default().push(l.cell);
     }
+    let (peg_r, peg_len) = side_peg(system);
+    let hole_r = peg_r + (fit.socket_extra() + cfg.round_socket_extra) * 0.5;
+    // Espiga o agujero: un cilindro acostado desde `from` hasta `to` a lo largo de `dir`, medido desde la cara
+    let side_cyl = |l: &SideLink, r: Real, from: Real, to: Real| {
+        let m = grid.cell_center(l.cell);
+        let face = [m.x() + l.dir[0] as Real * size[0] * 0.5, m.y(), m.z() + l.dir[2] as Real * size[2] * 0.5];
+        let sign = (l.dir[0] + l.dir[2]) as Real;
+        let (a, b) = if sign > 0.0 { (from, to) } else { (-to, -from) };
+        let rod = Manifold::cylinder(b - a, r, r, SEGMENTS);
+        if l.dir[0] != 0 { rod.rotate(0.0, 90.0, 0.0).translate(Vec3::new(face[0] + a, face[1], face[2])) } else { rod.translate(Vec3::new(face[0], face[1], face[2] + a)) }
+    };
     let band = cfg.band_plates.max(1) as i32;
     let reach = (0..3).map(|a| grid.size[a] as Real * size[a] + 4.0 * size[a]).fold(0.0, Real::max);
     let mut slabs: HashMap<i32, Manifold> = HashMap::new();
@@ -875,6 +1091,13 @@ pub fn build_shell_with(
         for &c in sockets_of.get(&piece.id).into_iter().flatten() {
             let (p, y) = center(c);
             shape = shape.difference(&cyl_y(p.x(), p.z(), socket_r, y - WELD, y + system.stud_height + 0.2 * system.factor()));
+        }
+        for l in plan.side_links.iter().filter(|l| l.piece == piece.id) {
+            shape = shape.union(&side_cyl(l, peg_r, -(cfg.joint_gap + 0.25 * size[0]), peg_len));
+            report.side_pegs += 1;
+        }
+        for l in plan.side_links.iter().filter(|l| l.into == piece.id) {
+            shape = shape.difference(&side_cyl(l, hole_r, -WELD, peg_len + 0.2 * system.factor()));
         }
         let shape = checked(shape)?;
         let mut parts: Vec<(Real, Manifold)> = shape.decompose().into_iter().map(|p| (p.volume().abs(), p)).filter(|p| p.0 > crumb * 0.05).collect();
@@ -1088,6 +1311,68 @@ mod tests {
     }
 
     #[test]
+    fn loose_bump_gets_a_side_peg() {
+        // Una columna de cáscara con un bulto al lado que no tiene nada arriba ni abajo
+        // (la columna apoya en un ladrillo del interior)
+        let mut grid = BrickGrid::new(BrickSystem::standard(), [0.0; 3], [3, 6, 1]);
+        grid.set([0, 2, 0], CellState::Inside);
+        for c in [[0, 3, 0], [0, 4, 0], [0, 5, 0], [1, 4, 0]] {
+            grid.set(c, CellState::Border);
+        }
+        let interior = plates(&grid);
+        let cfg = ShellConfig { first_id: 10, ..Default::default() };
+        // otro color: el bulto no se junta con la columna
+        let plan = group(&grid, &interior, &cfg, &[], &|_| true, &|_| false, &|c| c[0], &|_| 0, &|_, _| true).unwrap();
+        assert_eq!(plan.pieces.len(), 2);
+        assert_eq!(plan.side_links.len(), 1);
+        let l = plan.side_links[0];
+        assert_eq!((l.cell, l.dir), ([1, 4, 0], [-1, 0, 0]));
+        assert!(plan.loose.is_empty());
+        assert_eq!(assembly_order(&interior, &plan).last(), Some(&l.piece));
+        // sin lugar para la espiga, queda suelta
+        let plan = group(&grid, &interior, &cfg, &[], &|_| true, &|_| false, &|c| c[0], &|_| 0, &|_, _| false).unwrap();
+        assert!(plan.side_links.is_empty() && plan.loose.len() == 1);
+    }
+
+    #[test]
+    fn side_peg_is_built() {
+        // Un bloque con una aleta fina de otro color saliendo de un costado
+        let body = boxed([0.0, 0.0, 0.0], [44.0, 28.8, 48.0]).union(&boxed([43.0, 9.6, 12.0], [60.0, 12.8, 36.0]));
+        let mesh = from_manifold(&body);
+        let (grid, interior, cfg) = ready(&mesh);
+        let colors: HashMap<CellPos, usize> = grid.cells_in(CellState::Border).map(|c| (c, (c[0] >= 6) as usize)).collect();
+        let plan = plan_shell_colored(&mesh, &grid, &interior, &cfg, &colors).unwrap();
+        assert!(!plan.side_links.is_empty(), "sueltas {:?}", plan.loose);
+        let (pieces, report) = build_shell(&mesh, &grid, &interior, &plan, &BrickFit::fdm(), &cfg).unwrap();
+        assert_eq!(report.side_pegs, plan.side_links.len());
+        let l = plan.side_links[0];
+        let find = |id: u32| to_manifold(&pieces.iter().find(|p| p.id == id).unwrap().mesh).unwrap();
+        assert!(find(l.piece).intersection(&find(l.into)).volume().abs() < 1e-3);
+    }
+
+    #[test]
+    fn edges_split_the_regions() {
+        // Cubo corrido medio botón: la superficie pasa por dentro de las celdas
+        let mesh = cuboid([4.0, 0.0, 4.0], [40.0, 30.4, 40.0]);
+        let mut grid = voxelize(&mesh, &GridConfig::default()).unwrap();
+        prepare_grid(&mesh, &mut grid, &ShellConfig::default()).unwrap();
+        let regions = edge_regions(&Solid::new(&mesh, 8.0).unwrap(), &grid);
+        assert_eq!(regions.len(), grid.count(CellState::Border));
+        // el medio de dos caras vecinas cae en zonas distintas
+        let (side_x, side_z) = (regions[&[0, 4, 3]], regions[&[3, 4, 0]]);
+        assert_ne!(side_x, side_z);
+        assert_eq!(regions[&[0, 5, 2]], side_x);
+        let kinds: HashSet<i32> = regions.values().copied().collect();
+        assert!((4..=6).contains(&kinds.len()), "zonas: {}", kinds.len());
+        // una esfera lisa no se llena de zonas
+        let ball = sphere([0.0, 40.0, 0.0], 40.0);
+        let mut g = voxelize(&ball, &GridConfig::default()).unwrap();
+        prepare_grid(&ball, &mut g, &ShellConfig::default()).unwrap();
+        let kinds: HashSet<i32> = edge_regions(&Solid::new(&ball, 8.0).unwrap(), &g).values().copied().collect();
+        assert!(kinds.len() <= 12, "zonas en la esfera: {}", kinds.len());
+    }
+
+    #[test]
     fn piece_wrapping_a_brick_is_split() {
         // Una C de cáscara que abraza una placa del interior por arriba y por abajo
         let mut grid = BrickGrid::new(BrickSystem::standard(), [0.0; 3], [2, 3, 1]);
@@ -1097,7 +1382,7 @@ mod tests {
         grid.set([1, 1, 0], CellState::Inside);
         let interior = plates(&grid);
         let cfg = ShellConfig { first_id: 10, ..Default::default() };
-        let plan = group(&grid, &interior, &cfg, &[], &|_| true, &|_| false, &|_| 0).unwrap();
+        let plan = group(&grid, &interior, &cfg, &[], &|_| true, &|_| false, &|_| 0, &|_| 0, &|_, _| true).unwrap();
         assert!(plan.splits >= 1);
         assert!(plan.blocked.is_empty());
         assert!(plan.pieces.len() >= 3);

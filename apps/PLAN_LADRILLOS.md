@@ -254,7 +254,16 @@ L5 (la parte más difícil) → L7 → L8 → L6 → L9 → L10 → L11.
 - Comprobado al cierre: `tsc --noEmit`, `cargo check -p pinocchio-app`, 61 pruebas
   de ladrillos, 26 del conector y la de punta a punta.
 
+- 2026-12-05: cáscara (sin probar en la app): las piezas ya no doblan aristas vivas
+  (`ShellConfig.follow_edges`, zonas por dirección de la superficie); las piezas sin
+  botones que pueden entrar de lado llevan espiga lateral hacia su vecina de cáscara
+  (`side_pegs`, `ShellPlan.side_links`) y van al final del armado; el interior también
+  se sella bajo los voladizos (antes quedaban ladrillos a la vista por debajo). 64 pruebas.
+
 ## Pendiente
+
+- Una pieza suelta cuya única vecina es un ladrillo del interior sigue yendo pegada
+  (a un ladrillo estándar no se le puede abrir un agujero).
 
 - L11: probar en la app y en la impresora (tira de prueba, modelo chico, mezcla
   con ladrillos comprados).
@@ -265,6 +274,5 @@ L5 (la parte más difícil) → L7 → L8 → L6 → L9 → L10 → L11.
 - Pintar a mano desde el panel; resumen en el panel derecho; vista explotada y
   tocar una pieza en el visor; guardar el reparto en el proyecto.
 - Tira de prueba con el hueco redondo de la cáscara; número grabado en cada pieza.
-- Cáscara: cortes que sigan las aristas, encaje lateral para las piezas sueltas.
 - Interior hueco: vigas y propuesta de refuerzos.
 - Herramientas del conector para retocar piezas (L9).

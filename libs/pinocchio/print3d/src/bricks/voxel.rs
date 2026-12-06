@@ -450,13 +450,14 @@ pub fn best_offset(mesh: &Mesh, system: &BrickSystem) -> [Real; 2] {
 /// Pasa a `Border` las celdas `Inside` que quedaron a la vista: las que tienen
 /// una celda `Outside` al lado o encima. Así el interior de ladrillos estándar
 /// nunca asoma (un modelo alineado justo con la rejilla no trae celdas de borde).
-/// Hacia abajo no se sella: una base plana de ladrillos es buena base.
+/// Hacia abajo se sella todo menos la capa del suelo: una base plana de
+/// ladrillos es buena base, pero bajo un voladizo no deben quedar a la vista.
 /// Devuelve cuántas celdas cambió.
 pub fn seal_grid(grid: &mut BrickGrid) -> usize {
     const SIDES: [CellPos; 5] = [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0]];
     let exposed: Vec<CellPos> = grid
         .cells_in(CellState::Inside)
-        .filter(|c| SIDES.iter().any(|d| grid.get([c[0] + d[0], c[1] + d[1], c[2] + d[2]]) == CellState::Outside))
+        .filter(|c| SIDES.iter().any(|d| grid.get([c[0] + d[0], c[1] + d[1], c[2] + d[2]]) == CellState::Outside) || (c[1] > 0 && grid.get([c[0], c[1] - 1, c[2]]) == CellState::Outside))
         .collect();
     for &c in &exposed {
         grid.set(c, CellState::Border);
