@@ -44,6 +44,129 @@ pub struct Lump {
     pub pieces: Vec<BrickPiece>,
     /// Color
     pub color: Option<BrickColor>,
+    /// Costados que pueden llevar botones de adorno sin estorbar al armar
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sides: Vec<SideSpan>,
+}
+
+/// Un tramo de costado libre de una pieza unida: la columna, hacia dónde mira y entre qué placas
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct SideSpan {
+    /// Lado: índice en +X, −X, +Z, −Z
+    pub side: u8,
+    /// Columna (X, Z) de la pieza
+    pub column: [i32; 2],
+    /// Primera y última placa del tramo
+    pub span: [i32; 2],
+}
+
+/// Decide en qué costados las piezas unidas pueden llevar botones de adorno y devuelve el orden
+/// de armado que los respeta.
+///
+/// Un botón de costado se mete un poco en la columna de al lado. Para que no choque al armar,
+/// toda pieza que use esa columna más arriba tiene que ponerse después, y toda la que la use más
+/// abajo, antes. Cada tramo se acepta solo si eso no contradice el orden que ya hay; si no, ese
+/// costado queda liso. `singles` son las piezas sueltas (número y celdas)
+pub fn plan_sides(lumps: &mut [Lump], singles: &[(u32, Vec<CellPos>)]) -> Vec<u32> {
+    let mut cells: HashMap<u32, Vec<CellPos>> = singles.iter().cloned().collect();
+    for l in lumps.iter() {
+        cells.insert(l.id, l.cells());
+    }
+    let mut owner: HashMap<CellPos, u32> = HashMap::new();
+    let mut columns: HashMap<[i32; 2], Vec<(i32, u32)>> = HashMap::new();
+    for (&id, cs) in &cells {
+        for &c in cs {
+            owner.insert(c, id);
+            columns.entry([c[0], c[2]]).or_default().push((c[1], id));
+        }
+    }
+    let mut next: HashMap<u32, HashSet<u32>> = HashMap::new();
+    for col in columns.values_mut() {
+        col.sort_unstable();
+        for w in col.windows(2) {
+            if w[0].1 != w[1].1 {
+                next.entry(w[0].1).or_default().insert(w[1].1);
+            }
+        }
+    }
+    let reaches = |next: &HashMap<u32, HashSet<u32>>, from: u32, to: u32| -> bool {
+        let mut seen: HashSet<u32> = HashSet::new();
+        let mut stack = vec![from];
+        while let Some(x) = stack.pop() {
+            if x == to {
+                return true;
+            }
+            if seen.insert(x) {
+                stack.extend(next.get(&x).into_iter().flatten().copied());
+            }
+        }
+        false
+    };
+    for l in lumps.iter_mut() {
+        l.sides.clear();
+        let mut mine: Vec<CellPos> = cells[&l.id].clone();
+        mine.sort_unstable();
+        let cols: Vec<[i32; 2]> = {
+            let mut v: Vec<[i32; 2]> = mine.iter().map(|c| [c[0], c[2]]).collect();
+            v.sort_unstable();
+            v.dedup();
+            v
+        };
+        for col in cols {
+            for (side, d) in SIDES.iter().enumerate() {
+                let nc = [col[0] + d[0], col[1] + d[1]];
+                let open: Vec<i32> = mine.iter().filter(|c| c[0] == col[0] && c[2] == col[1] && !owner.contains_key(&[nc[0], c[1], nc[1]])).map(|c| c[1]).collect();
+                let (Some(&lo), Some(&hi)) = (open.iter().min(), open.iter().max()) else { continue };
+                let others: Vec<(i32, u32)> = columns.get(&nc).into_iter().flatten().filter(|e| e.1 != l.id).copied().collect();
+                if others.iter().any(|e| e.0 >= lo && e.0 <= hi) {
+                    continue;
+                }
+                // (antes, después) que hacen falta
+                let mut need: Vec<(u32, u32)> = others.iter().map(|&(y, q)| if y > hi { (l.id, q) } else { (q, l.id) }).collect();
+                need.sort_unstable();
+                need.dedup();
+                let mut added: Vec<(u32, u32)> = Vec::new();
+                let mut ok = true;
+                for (a, b) in need {
+                    if reaches(&next, b, a) {
+                        ok = false;
+                        break;
+                    }
+                    if next.entry(a).or_default().insert(b) {
+                        added.push((a, b));
+                    }
+                }
+                if ok {
+                    l.sides.push(SideSpan { side: side as u8, column: col, span: [lo, hi] });
+                } else {
+                    for (a, b) in added {
+                        next.get_mut(&a).unwrap().remove(&b);
+                    }
+                }
+            }
+        }
+    }
+    // orden: de abajo hacia arriba, cada pieza después de las que deben ir antes
+    let bottom: HashMap<u32, i32> = cells.iter().map(|(&id, cs)| (id, cs.iter().map(|c| c[1]).min().unwrap_or(0))).collect();
+    let mut pending: HashMap<u32, usize> = cells.keys().map(|&id| (id, 0)).collect();
+    for ups in next.values() {
+        for u in ups {
+            *pending.get_mut(u).unwrap() += 1;
+        }
+    }
+    let mut ready: std::collections::BTreeSet<(i32, u32)> = pending.iter().filter(|&(_, &n)| n == 0).map(|(&id, _)| (bottom[&id], id)).collect();
+    let mut order = Vec::with_capacity(cells.len());
+    while let Some((_, id)) = ready.pop_first() {
+        order.push(id);
+        for &up in next.get(&id).into_iter().flatten() {
+            let n = pending.get_mut(&up).unwrap();
+            *n -= 1;
+            if *n == 0 {
+                ready.insert((bottom[&up], up));
+            }
+        }
+    }
+    order
 }
 
 impl Lump {
@@ -247,8 +370,11 @@ fn runs(mut v: Vec<i32>) -> Vec<(i32, i32)> {
 ///
 /// Por fuera es la suma de sus ladrillos, con la holgura de costado solo donde no sigue la misma
 /// pieza. Lleva botones en todo techo que no tape ella misma, y el encaje (hueco, tubos y
-/// barras) bajo las celdas de su piso más bajo
-pub fn lump_mesh(system: &BrickSystem, fit: &BrickFit, origin: [Real; 3], pieces: &[BrickPiece]) -> Result<Mesh> {
+/// barras) bajo las celdas de su piso más bajo.
+///
+/// Con `sides` (los tramos de costado libres, de [`plan_sides`]) esos costados salen con aspecto
+/// de placas puestas de lado: botones de adorno cada un paso y líneas de junta
+pub fn lump_mesh(system: &BrickSystem, fit: &BrickFit, origin: [Real; 3], pieces: &[BrickPiece], sides: &[SideSpan]) -> Result<Mesh> {
     if pieces.is_empty() {
         return Err(invalid("la pieza unida no tiene ladrillos"));
     }
@@ -420,6 +546,92 @@ pub fn lump_mesh(system: &BrickSystem, fit: &BrickFit, origin: [Real; 3], pieces
         body = body.union(&studs);
     }
 
+    // ── Costados con botones de adorno y líneas de junta
+    if !sides.is_empty() {
+        let mut plain: HashSet<CellPos> = pieces.iter().filter(|q| q.shape.kind != BrickKind::Block).flat_map(|q| q.cells()).collect();
+        plain.extend(set.iter().filter(|&&c| !solid(c)).copied());
+        let top = set.iter().map(|c| c[1]).max().unwrap() + 1;
+        let rows = ((top - floor) as Real * ph / p + 1e-9).floor() as i32;
+        // cada cara plana: (lado, plano) → celdas de un paso × un paso, como (a lo largo, fila)
+        let mut faces: HashMap<(usize, i32), HashSet<[i32; 2]>> = HashMap::new();
+        for side in sides {
+            let (col, di) = (side.column, side.side as usize % 4);
+            let d = SIDES[di];
+            let nc = [col[0] + d[0], col[1] + d[1]];
+            for k in 0..rows {
+                let j0 = (k as Real * p / ph + 1e-9).floor() as i32;
+                let j1 = ((k + 1) as Real * p / ph - 1e-9).ceil() as i32;
+                let open = (j0..j1).all(|j| {
+                    let c = [col[0], floor + j, col[1]];
+                    c[1] >= side.span[0] && c[1] <= side.span[1] && set.contains(&c) && !plain.contains(&c) && !set.contains(&[nc[0], floor + j, nc[1]])
+                });
+                if open {
+                    let (plane, along) = if d[0] != 0 { (col[0], col[1]) } else { (col[1], col[0]) };
+                    faces.entry((di, plane)).or_default().insert([along, k]);
+                }
+            }
+        }
+        const TILES: [[i32; 2]; 11] = [[4, 2], [2, 4], [3, 2], [2, 3], [2, 2], [4, 1], [1, 4], [3, 1], [2, 1], [1, 2], [1, 1]];
+        let (groove, depth) = (0.5, 0.35);
+        let mut studs: Vec<Manifold> = Vec::new();
+        let mut seams: Vec<Manifold> = Vec::new();
+        let y_of = |k: i32| floor as Real * ph + k as Real * p;
+        for ((di, plane), region) in &faces {
+            let d = SIDES[*di];
+            let sign = (d[0] + d[1]) as Real;
+            let face = if sign > 0.0 { (*plane + 1) as Real * p - g } else { *plane as Real * p + g };
+            let along_x = d[0] == 0; // la cara corre a lo largo de X (mira a ±Z) o de Z (mira a ±X)
+            // caja con (normal, a lo largo, alto)
+            let slab = |n0: Real, n1: Real, a0: Real, a1: Real, y0: Real, y1: Real| {
+                let (n0, n1) = (n0.min(n1), n0.max(n1));
+                if along_x { boxed([a0, y0, n0], [a1, y1, n1]) } else { boxed([n0, y0, a0], [n1, y1, a1]) }
+            };
+            for c in region {
+                let (a, y) = ((c[0] as Real + 0.5) * p, y_of(c[1]) + 0.5 * p);
+                let (n0, n1) = (face - 0.3 * sign, face + system.stud_height * sign);
+                let cyl = Manifold::cylinder((n1 - n0).abs(), stud_d * 0.5, stud_d * 0.5, super::parts::BRICK_CIRCLE_SEGMENTS);
+                studs.push(if along_x { cyl.translate(Vec3::new(a, y, n0.min(n1))) } else { cyl.rotate(0.0, 90.0, 0.0).translate(Vec3::new(n0.min(n1), y, a)) });
+            }
+            // placas de adorno: se reparte la cara en rectángulos y se marca la junta entre ellos
+            let mut cells: Vec<[i32; 2]> = region.iter().copied().collect();
+            cells.sort_unstable_by_key(|c| (c[1], c[0]));
+            let mut done: HashSet<[i32; 2]> = HashSet::new();
+            for c in cells {
+                if done.contains(&c) {
+                    continue;
+                }
+                let fits = |t: &[i32; 2]| (0..t[0]).all(|i| (0..t[1]).all(|k| region.contains(&[c[0] + i, c[1] + k]) && !done.contains(&[c[0] + i, c[1] + k])));
+                // el orden cambia de fila en fila para que las juntas no queden en línea
+                let shift = (c[1] as usize + *plane as usize) % 3;
+                let t = TILES.iter().cycle().skip(shift).take(TILES.len()).filter(|t| fits(t)).max_by_key(|t| t[0] * t[1]).copied().unwrap_or([1, 1]);
+                for i in 0..t[0] {
+                    for k in 0..t[1] {
+                        done.insert([c[0] + i, c[1] + k]);
+                    }
+                }
+                let (n0, n1) = (face - depth * sign, face + 0.2 * sign);
+                for k in 0..t[1] {
+                    if region.contains(&[c[0] + t[0], c[1] + k]) {
+                        let a = (c[0] + t[0]) as Real * p;
+                        seams.push(slab(n0, n1, a - groove * 0.5, a + groove * 0.5, y_of(c[1] + k), y_of(c[1] + k + 1)));
+                    }
+                }
+                for i in 0..t[0] {
+                    if region.contains(&[c[0] + i, c[1] + t[1]]) {
+                        let y = y_of(c[1] + t[1]);
+                        seams.push(slab(n0, n1, (c[0] + i) as Real * p, (c[0] + i + 1) as Real * p, y - groove * 0.5, y + groove * 0.5));
+                    }
+                }
+            }
+        }
+        if let Some(seams) = union_all(seams) {
+            body = body.difference(&seams);
+        }
+        if let Some(studs) = union_all(studs) {
+            body = body.union(&studs);
+        }
+    }
+
     let body = body.translate(Vec3::new(origin[0], origin[1], origin[2]));
     match body.status() {
         MfError::NoError if !body.is_empty() => Ok(from_manifold(&body)),
@@ -462,7 +674,7 @@ mod tests {
         let pieces = vec![block(1, [0, 0, 0], 2, 2, 3), block(2, [0, 3, 0], 3, 2, 3)];
         assert_eq!(fuse_pieces(&pieces, 12, 30), vec![vec![0, 1]]);
         let sys = BrickSystem::standard();
-        let mesh = lump_mesh(&sys, &BrickFit::default(), [0.0; 3], &pieces).unwrap();
+        let mesh = lump_mesh(&sys, &BrickFit::default(), [0.0; 3], &pieces, &[]).unwrap();
         assert!(mesh.is_closed());
         let full = (2.0 * 2.0 * 3.0 + 3.0 * 2.0 * 3.0) * sys.pitch * sys.pitch * sys.plate_height;
         let ramp = 0.5 * sys.pitch * (3.0 * sys.plate_height) * 2.0 * sys.pitch;
@@ -474,6 +686,38 @@ mod tests {
         let over = vec![block(1, [0, 0, 0], 2, 2, 3), block(2, [0, 3, 0], 3, 2, 3), block(3, [2, 0, 0], 1, 2, 3)];
         let groups = fuse_pieces(&over, 12, 30);
         assert!(!groups.iter().any(|g| g.contains(&1) && g.len() == 2 && g.contains(&0)), "{groups:?}");
+    }
+
+    #[test]
+    fn side_look_adds_studs_only_where_nothing_is_in_the_way() {
+        let sys = BrickSystem::standard();
+        let fit = BrickFit::default();
+        // bloque de 4 × 2 botones y 5 ladrillos de alto (48 mm = 6 filas de un paso)
+        let pieces = vec![block(1, [0, 0, 0], 4, 2, 15)];
+        let plain = lump_mesh(&sys, &fit, [0.0; 3], &pieces, &[]).unwrap();
+        let lump = |ps: &[BrickPiece]| Lump { id: 100, pieces: ps.to_vec(), color: None, sides: Vec::new() };
+        let width = |m: &Mesh| {
+            let xs: Vec<Real> = m.vertices.iter().map(|v| v.position.x()).collect();
+            xs.iter().cloned().fold(Real::NEG_INFINITY, Real::max) - xs.iter().cloned().fold(Real::INFINITY, Real::min)
+        };
+        // sola: sobresalen los botones por los dos costados
+        let mut alone = [lump(&pieces)];
+        assert_eq!(plan_sides(&mut alone, &[]), vec![100]);
+        let free = lump_mesh(&sys, &fit, [0.0; 3], &pieces, &alone[0].sides).unwrap();
+        assert!(free.is_closed());
+        assert!((width(&free) - width(&plain) - 2.0 * sys.stud_height).abs() < 1e-6, "{} {}", width(&free), width(&plain));
+        assert!(free.volume().abs() > plain.volume().abs());
+        // con un ladrillo suelto más abajo en la columna de +X: se pone antes y el costado lleva botones igual
+        let mut low = [lump(&pieces)];
+        let order = plan_sides(&mut low, &[(7, vec![[4, -3, 0], [4, -2, 0], [4, -1, 0]])]);
+        assert_eq!(order, vec![7, 100]);
+        assert_eq!(low[0].sides.len(), alone[0].sides.len());
+        // con un ladrillo pegado a media altura de ese costado: la columna de al lado está ocupada y queda liso
+        let mut mid = [lump(&pieces)];
+        plan_sides(&mut mid, &[(7, vec![[4, 6, 0], [4, 6, 1]])]);
+        assert!(mid[0].sides.len() < alone[0].sides.len());
+        let blocked = lump_mesh(&sys, &fit, [0.0; 3], &pieces, &mid[0].sides).unwrap();
+        assert!((width(&blocked) - width(&plain) - sys.stud_height).abs() < 1e-6);
     }
 
     #[test]
@@ -497,7 +741,7 @@ mod tests {
         let fit = BrickFit::default();
         let slope = BrickPiece { id: 4, shape: BrickShape { kind: BrickKind::Slope, studs: [2, 2], plates: 3 }, cell: [2, 3, 0], turns: 0, color: None, locked: false };
         let pieces = vec![block(1, [0, 0, 0], 4, 2, 3), block(2, [0, 3, 0], 2, 2, 3), slope];
-        let mesh = lump_mesh(&sys, &fit, [10.0, 0.0, 0.0], &pieces).unwrap();
+        let mesh = lump_mesh(&sys, &fit, [10.0, 0.0, 0.0], &pieces, &[]).unwrap();
         assert!(mesh.is_closed(), "la pieza unida debe cerrar");
         let (mut lo, mut hi) = ([Real::INFINITY; 3], [Real::NEG_INFINITY; 3]);
         for v in &mesh.vertices {

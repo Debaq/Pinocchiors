@@ -337,6 +337,7 @@ export const BricksPanel: Component<BricksPanelProps> = (props) => {
           <Checkbox small label={t("Núcleos propios en el centro")} checked={job().blocks.core} onChange={(v) => patch({ blocks: { ...job().blocks, core: v } })} hint={t("El centro, que no se ve, se llena con pocas piezas grandes impresas en vez de muchos ladrillos.")} />
           <NumberInput label={t("Unir ladrillos en piezas de hasta")} suffix={t("botones")} value={job().blocks.fuse_studs} min={0} max={64} step={1} onChange={(v) => patch({ blocks: { ...job().blocks, fuse_studs: Math.max(0, Math.round(v)) } })} />
           <Note>{t("Los ladrillos vecinos del mismo color se imprimen juntos como una sola pieza grande, que sigue encajando con botones y sale sin soportes. Muchas menos piezas que imprimir y armar. Con 0 cada ladrillo es una pieza.")}</Note>
+          <Checkbox small label={t("Costados con botones y juntas")} checked={job().blocks.side_look} onChange={(v) => patch({ blocks: { ...job().blocks, side_look: v } })} hint={t("Las piezas unidas llevan en los costados botones de adorno y líneas de junta: se ven como muchas placas puestas de lado, pero siguen siendo una sola pieza.")} />
           <Checkbox small label={t("Pendientes en los escalones")} checked={job().blocks.slopes} onChange={(v) => patch({ blocks: { ...job().blocks, slopes: v } })} hint={t("Cambia el ladrillo de la orilla de cada escalón por una pendiente: las curvas se ven más suaves. Solo donde no debilita el armado.")} />
         </Show>
       </Section>

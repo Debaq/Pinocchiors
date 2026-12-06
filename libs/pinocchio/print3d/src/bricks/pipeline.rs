@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use super::blocks::{BlocksConfig, BlocksReport, block_colors, block_grid, plan_core, plan_slopes, spread_zones};
 use super::colors::{BrickPalette, ColorOverrides, PieceColor, SurfaceColors, apply_colors_with, cell_colors_with, color_shell_with};
 use super::layout::{LayoutConfig, LayoutReport, layout_interior};
-use super::fuse::{Lump, fuse_pieces, lump_mesh};
+use super::fuse::{Lump, fuse_pieces, lump_mesh, plan_sides};
 use super::shell::{LockedShell, ShellConfig, ShellDraft, ShellPlan, ShellReport, assembly_order, build_shell_with, plan_shell_locked, prepare_grid};
 use super::types::{BrickColor, BrickFit, BrickGrid, BrickModel, BrickPiece, CellPos, CellState, ShellPiece};
 use super::voxel::{GridConfig, GridTarget, fit_scale, voxelize, voxelize_fill};
@@ -280,7 +280,7 @@ fn plan_blocks(mesh: &Mesh, surface: Option<&SurfaceColors>, job: &BrickJob) -> 
                 next += 1;
             }
             let color = interior[g[0]].color;
-            let lump = Lump { id: next, pieces: g.iter().map(|&i| interior[i].clone()).collect(), color };
+            let lump = Lump { id: next, pieces: g.iter().map(|&i| interior[i].clone()).collect(), color, sides: Vec::new() };
             if let Some(i) = color.and_then(|c| job.palette.colors.iter().position(|p| p.rgb == c)) {
                 piece_colors.push(PieceColor { id: lump.id, color: i, purity: 1.0 });
             }
@@ -296,7 +296,13 @@ fn plan_blocks(mesh: &Mesh, surface: Option<&SurfaceColors>, job: &BrickJob) -> 
             !gone.contains(&(k - 1))
         });
     }
-    let order = assembly_order(&interior, &plan);
+    // Costados con botones de adorno: se deciden aquí porque fijan parte del orden de armado
+    let order = if job.blocks.side_look && !lumps.is_empty() {
+        let singles: Vec<(u32, Vec<CellPos>)> = interior.iter().map(|p| (p.id, p.cells().collect())).collect();
+        plan_sides(&mut lumps, &singles)
+    } else {
+        assembly_order(&interior, &plan)
+    };
     Ok(BrickPlanned { grid, interior, layout, plan, cell_colors, piece_colors, order, stale, blocks, lumps })
 }
 
@@ -458,7 +464,7 @@ pub fn build_bricks_with(mesh: &Mesh, planned: &BrickPlanned, job: &BrickJob, re
         let shell = planned
             .lumps
             .iter()
-            .map(|l| Ok(ShellPiece { id: l.id, cells: l.cells(), mesh: lump_mesh(&planned.grid.system, &job.fit, planned.grid.origin, &l.pieces)?, color: l.color, locked: false }))
+            .map(|l| Ok(ShellPiece { id: l.id, cells: l.cells(), mesh: lump_mesh(&planned.grid.system, &job.fit, planned.grid.origin, &l.pieces, &l.sides)?, color: l.color, locked: false }))
             .collect::<Result<Vec<_>>>()?;
         let report = ShellReport { pieces: shell.len(), ..Default::default() };
         return Ok((BrickModel { grid: planned.grid.clone(), interior: planned.interior.clone(), shell }, report));

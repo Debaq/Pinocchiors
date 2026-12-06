@@ -45,11 +45,14 @@ pub struct BlocksConfig {
     /// Une ladrillos vecinos del mismo color en piezas grandes de hasta este lado (en botones).
     /// Menos de 2 = no unir: cada ladrillo es una pieza
     pub fuse_studs: u32,
+    /// Los costados de las piezas unidas llevan botones de adorno y líneas de junta, como placas
+    /// puestas de lado
+    pub side_look: bool,
 }
 
 impl Default for BlocksConfig {
     fn default() -> Self {
-        Self { min_fill: 0.5, thin_fill: 0.18, min_group: 6, slopes: true, bricks_only: true, core: true, fuse_studs: 16 }
+        Self { min_fill: 0.5, thin_fill: 0.18, min_group: 6, slopes: true, bricks_only: true, core: true, fuse_studs: 16, side_look: true }
     }
 }
 

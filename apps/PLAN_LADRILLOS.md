@@ -396,6 +396,15 @@ L5 (la parte más difícil) → L7 → L8 → L6 → L9 → L10 → L11.
   soportes» (voladizos de más de un botón). Falta: marcar las costuras de los ladrillos
   en las piezas unidas (hoy salen lisas de costado), bisel de base, y que el dibujo del
   instructivo muestre las rampas.
+- 2026-12-06 (el usuario eligió «aspecto de gonfoterio con pocas piezas»): **costados con
+  botones y juntas** (`BlocksConfig.side_look`, activado). Las piezas unidas llevan en los
+  costados botones de adorno cada un paso y líneas de junta repartidas como placas puestas
+  de lado (`lump_mesh` con `Lump.sides`). `plan_sides` decide dónde caben: un botón de
+  costado se mete en la columna vecina, así que las piezas de esa columna que van más arriba
+  se arman después y las de más abajo antes; si eso contradice el orden, ese costado queda
+  liso. El orden de armado sale de ahí. La imagen del conector ahora sombrea plano las
+  piezas (`mcp/model.rs`). Falta de esta tanda: colmillos y cola como piezas propias con su
+  forma real, articulaciones, y probar en la impresora cómo salen los botones de costado.
 
 ## Pendiente
 

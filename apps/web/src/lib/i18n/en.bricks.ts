@@ -341,6 +341,8 @@ export const en_bricks: Record<string, string> = {
   "Núcleos propios en el centro": "Own core pieces in the middle",
   "El centro, que no se ve, se llena con pocas piezas grandes impresas en vez de muchos ladrillos.": "The hidden middle is filled with a few big printed pieces instead of many bricks.",
   "{n} núcleos propios en el centro": "{n} own core pieces in the middle",
+  "Costados con botones y juntas": "Sides with studs and seams",
+  "Las piezas unidas llevan en los costados botones de adorno y líneas de junta: se ven como muchas placas puestas de lado, pero siguen siendo una sola pieza.": "Joined pieces get decorative studs and seam lines on their sides: they look like many plates built sideways, but each is still one piece.",
   "Unir ladrillos en piezas de hasta": "Join bricks into pieces up to",
   "Los ladrillos vecinos del mismo color se imprimen juntos como una sola pieza grande, que sigue encajando con botones y sale sin soportes. Muchas menos piezas que imprimir y armar. Con 0 cada ladrillo es una pieza.": "Neighbouring bricks of the same colour print together as one big piece that still snaps on studs and needs no supports. Far fewer pieces to print and assemble. With 0 every brick is its own piece.",
   "{n} piezas unidas, que juntan {m} ladrillos": "{n} joined pieces, made of {m} bricks",
