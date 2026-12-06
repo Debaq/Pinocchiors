@@ -352,6 +352,22 @@ export interface PickedPiece {
 
 export const fitScale = (system: BrickSystem, target: NonNullable<ReturnType<typeof gridTarget>>) => invoke<number>("bricks_fit_scale", { system, target });
 export const bestOffset = (system: BrickSystem, scale: number) => invoke<[number, number]>("bricks_best_offset", { system, scale });
+export interface SizeOption {
+  width_studs: number;
+  scale: number;
+  studs: [number, number];
+  plates: number;
+  size_mm: [number, number, number];
+  cells: number;
+  pieces: number;
+  likeness: number;
+  thin_kept: number;
+  recommended: boolean;
+}
+
+/** Tamaños posibles para un armado de bloques (rápido: no reparte las piezas) */
+export const brickSizes = (job: BrickJob, widths?: number[]) => invoke<SizeOption[]>("bricks_sizes", { job, widths: widths ?? null });
+
 export const planBricks = (job: BrickJob, scale: number) => invoke<PlanSummary>("bricks_plan", { job, scale });
 export const buildBricks = () => invoke<BuildResult>("bricks_build");
 export const partsList = () => invoke<PartsView>("bricks_parts");

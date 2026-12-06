@@ -107,6 +107,18 @@ pub(crate) fn bricks_fit_scale_impl(state: &AppState, system: BrickSystem, targe
     }
 }
 
+/// Tamaños posibles para armar el objeto con bloques: piezas estimadas y parecido al modelo en cada ancho
+#[tauri::command]
+pub async fn bricks_sizes(app: AppHandle, job: p3d::BrickJob, widths: Option<Vec<u32>>) -> Result<Vec<p3d::SizeOption>, String> {
+    in_background(app, move |state| bricks_sizes_impl(state, job, widths)).await
+}
+
+pub(crate) fn bricks_sizes_impl(state: &AppState, job: p3d::BrickJob, widths: Option<Vec<u32>>) -> Result<Vec<p3d::SizeOption>, String> {
+    let (mesh, _) = scaled_mesh(state, 1.0)?;
+    let widths = widths.filter(|w| !w.is_empty()).unwrap_or_else(|| vec![12, 16, 24, 32, 40, 48, 64]);
+    p3d::size_options(&mesh, &job, &widths).map_err(|e| e.to_string())
+}
+
 /// El corrimiento (0 o medio botón en X y Z) que deja la rejilla más justa con la forma
 #[tauri::command]
 pub async fn bricks_best_offset(app: AppHandle, system: BrickSystem, scale: f64) -> Result<[f64; 2], String> {

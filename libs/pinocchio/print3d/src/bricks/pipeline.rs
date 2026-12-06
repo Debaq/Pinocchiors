@@ -21,7 +21,7 @@ use super::colors::{BrickPalette, ColorOverrides, PieceColor, SurfaceColors, app
 use super::layout::{LayoutConfig, LayoutReport, layout_interior};
 use super::shell::{LockedShell, ShellConfig, ShellPlan, ShellReport, assembly_order, build_shell_with, plan_shell_locked, prepare_grid};
 use super::types::{BrickColor, BrickFit, BrickGrid, BrickModel, BrickPiece, CellPos, CellState};
-use super::voxel::{GridConfig, voxelize, voxelize_fill};
+use super::voxel::{GridConfig, GridTarget, fit_scale, voxelize, voxelize_fill};
 use crate::error::Result;
 
 /// Cómo se arma el modelo
@@ -286,6 +286,100 @@ pub fn blocks_quality(mesh: &Mesh, planned: &BrickPlanned) -> BlocksQuality {
     q
 }
 
+/// Un tamaño posible para un armado de bloques, medido sin repartir las piezas (es rápido)
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct SizeOption {
+    /// Ancho pedido en botones (el mayor de X y Z)
+    pub width_studs: u32,
+    /// Escala sobre el modelo que da ese ancho
+    pub scale: Real,
+    /// Botones en X y Z, y placas de alto, de lo que queda armado
+    pub studs: [usize; 2],
+    pub plates: usize,
+    /// Medidas del armado (mm): X, alto, Z
+    pub size_mm: [Real; 3],
+    /// Celdas con pieza
+    pub cells: usize,
+    /// Piezas, estimadas
+    pub pieces: usize,
+    /// Parecido al modelo, 0..1: 1 menos la parte del volumen que sobra o falta
+    pub likeness: Real,
+    /// Celdas de partes finas que hubo que engrosar (a más, más se deforma)
+    pub thin_kept: usize,
+    /// El más chico que ya se parece bien al modelo
+    pub recommended: bool,
+}
+
+/// Parecido desde el que un tamaño ya «se parece bien»
+const GOOD_LIKENESS: Real = 0.85;
+
+/// Mide el modelo armado con bloques en varios anchos, de menor a mayor, y marca el
+/// recomendado: el más chico que se parece bien y no engrosa partes finas (o, si ninguno
+/// llega, el que más se parece). `mesh` en mm a escala 1
+pub fn size_options(mesh: &Mesh, job: &BrickJob, widths: &[u32]) -> Result<Vec<SizeOption>> {
+    let mut widths: Vec<u32> = widths.iter().copied().filter(|&w| w >= 2).collect();
+    widths.sort_unstable();
+    widths.dedup();
+    let system = &job.grid.system;
+    let cell = system.cell_size();
+    let mut out = Vec::with_capacity(widths.len());
+    for w in widths {
+        let scale = fit_scale(mesh, system, GridTarget::WidthStuds(w));
+        let mut scaled = mesh.clone();
+        for v in &mut scaled.vertices {
+            v.position *= scale;
+        }
+        let (border, fills) = voxelize_fill(&scaled, &GridConfig { border_min_fill: 0.0, ..job.grid })?;
+        let (grid, report) = block_grid(&border, &fills, &job.blocks);
+        // volumen que sobra (celda llena que el modelo no ocupa entera) o falta (celda vacía con modelo)
+        let (mut wrong, mut lo, mut hi) = (0.0, [i32::MAX; 3], [i32::MIN; 3]);
+        for (i, &state) in grid.cells.iter().enumerate() {
+            let filled = state == CellState::Inside;
+            let fill = match border.cells[i] {
+                CellState::Inside => 1.0,
+                CellState::Border => fills[i] as Real,
+                CellState::Outside => 0.0,
+            };
+            wrong += if filled { 1.0 - fill } else { fill };
+            if filled {
+                let c = grid.pos(i);
+                for a in 0..3 {
+                    lo[a] = lo[a].min(c[a]);
+                    hi[a] = hi[a].max(c[a]);
+                }
+            }
+        }
+        let cells = report.filled;
+        if cells == 0 {
+            continue;
+        }
+        let model_cells = (scaled.volume().abs() / (cell[0] * cell[1] * cell[2])).max(1e-9);
+        let n: [usize; 3] = std::array::from_fn(|a| (hi[a] - lo[a] + 1) as usize);
+        out.push(SizeOption {
+            width_studs: w,
+            scale,
+            studs: [n[0], n[2]],
+            plates: n[1],
+            size_mm: [n[0] as Real * cell[0], n[1] as Real * cell[1], n[2] as Real * cell[2]],
+            cells,
+            pieces: (cells as Real / CELLS_PER_PIECE).round().max(1.0) as usize,
+            likeness: (1.0 - wrong / model_cells).clamp(0.0, 1.0),
+            thin_kept: report.thin_kept,
+            recommended: false,
+        });
+    }
+    let pick = out.iter().position(|o| o.likeness >= GOOD_LIKENESS && o.thin_kept == 0).or_else(|| {
+        out.iter().enumerate().max_by(|a, b| a.1.likeness.total_cmp(&b.1.likeness)).map(|(i, _)| i)
+    });
+    if let Some(i) = pick {
+        out[i].recommended = true;
+    }
+    Ok(out)
+}
+
+/// Celdas por pieza que suele dar el reparto (para estimar piezas sin repartir)
+const CELLS_PER_PIECE: Real = 6.2;
+
 /// Da forma a la cáscara de un modelo ya repartido y devuelve el modelo armado
 pub fn build_bricks(mesh: &Mesh, planned: &BrickPlanned, job: &BrickJob) -> Result<(BrickModel, ShellReport)> {
     build_bricks_with(mesh, planned, job, &HashMap::new())
@@ -322,6 +416,17 @@ mod tests {
         let v: Vec<Vector3> = gl.vert_properties.chunks(3).map(|c| Vector3::new(c[0], c[1], c[2])).collect();
         let t: Vec<[usize; 3]> = gl.tri_verts.chunks(3).map(|c| [c[0] as usize, c[1] as usize, c[2] as usize]).collect();
         Mesh::from_triangles(&v, &t)
+    }
+
+    #[test]
+    fn size_options_grow_and_recommend_one() {
+        let ball = sphere(20.0);
+        let opts = size_options(&ball, &BrickJob::default(), &[24, 6, 12, 12]).unwrap();
+        assert_eq!(opts.iter().map(|o| o.width_studs).collect::<Vec<_>>(), [6, 12, 24]);
+        assert!(opts.windows(2).all(|w| w[0].cells < w[1].cells && w[0].pieces <= w[1].pieces));
+        assert!(opts[2].likeness > opts[0].likeness && opts[2].likeness > 0.85, "{opts:?}");
+        assert_eq!(opts.iter().filter(|o| o.recommended).count(), 1);
+        assert!(opts.iter().all(|o| o.studs[0].max(o.studs[1]) as u32 <= o.width_studs + 1));
     }
 
     #[test]

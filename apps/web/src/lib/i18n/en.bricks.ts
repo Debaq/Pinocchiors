@@ -321,4 +321,11 @@ export const en_bricks: Record<string, string> = {
   "Pendientes en los escalones": "Slopes on the steps",
   "Cambia el ladrillo de la orilla de cada escalón por una pendiente: las curvas se ven más suaves. Solo donde no debilita el armado.": "Swaps the brick at the edge of each step for a slope: curves look smoother. Only where it does not weaken the build.",
   "{n} pendientes en los escalones": "{n} slopes on the steps",
+  "Mide el modelo armado en varios tamaños: cuántas piezas lleva y cuánto se parece al original": "Measures the model built at several sizes: how many pieces it takes and how close it is to the original",
+  "Ayúdame a elegir el tamaño": "Help me choose the size",
+  "{n} botones": "{n} studs",
+  "Recomendado": "Recommended",
+  "Unas {n} piezas · se parece {p} %": "About {n} pieces · {p}% alike",
+  "engrosa partes finas": "thickens thin parts",
+  "Largo × alto. El recomendado es el más chico que ya se parece bien al modelo.": "Length × height. The recommended one is the smallest that already looks like the model.",
 };

@@ -23,6 +23,8 @@ import {
   buildBricks,
   buildSteps,
   fitScale,
+  brickSizes,
+  type SizeOption,
   fitStrip,
   gridTarget,
   isCompatible,
@@ -280,6 +282,17 @@ export const BricksPanel: Component<BricksPanelProps> = (props) => {
     { value: "height_mm", label: t("Alto en mm") },
     { value: "width_studs", label: t("Ancho en botones") },
   ];
+  const [sizes, setSizes] = createSignal<SizeOption[]>();
+  const measureSizes = async () => {
+    setBusy("other");
+    try {
+      setSizes(await brickSizes(job()));
+    } catch (e) {
+      setError(tBackend(String(e)));
+    } finally {
+      setBusy(undefined);
+    }
+  };
   const betterFit = async () => {
     setBusy("other");
     try {
@@ -380,6 +393,43 @@ export const BricksPanel: Component<BricksPanelProps> = (props) => {
             step={bricksTarget().mode === "height_mm" ? 5 : 1}
             onChange={(v) => setBricksTarget({ ...bricksTarget(), value: Math.max(1, v) })}
           />
+        </Show>
+        <Show when={blocksMode()}>
+          <Button size="sm" fullWidth disabled={busy() !== undefined} onClick={() => void measureSizes()} hint={t("Mide el modelo armado en varios tamaños: cuántas piezas lleva y cuánto se parece al original")}>
+            {t("Ayúdame a elegir el tamaño")}
+          </Button>
+          <Show when={sizes()}>
+            {(list) => (
+              <div class="space-y-1">
+                <For each={list()}>
+                  {(o) => (
+                    <button
+                      type="button"
+                      class={clsx(
+                        "w-full rounded border px-2 py-1 text-left text-[11px] transition-colors",
+                        bricksTarget().mode === "width_studs" && bricksTarget().value === o.width_studs ? "border-orange bg-orange/15" : "border-border hover:border-orange/60",
+                      )}
+                      onClick={() => setBricksTarget({ mode: "width_studs", value: o.width_studs })}
+                    >
+                      <span class="flex justify-between text-text">
+                        <span>
+                          {t("{n} botones", { n: o.width_studs })} · {mm(Math.max(o.size_mm[0], o.size_mm[2]))} × {mm(o.size_mm[1])} mm
+                        </span>
+                        <Show when={o.recommended}>
+                          <span class="text-orange">{t("Recomendado")}</span>
+                        </Show>
+                      </span>
+                      <span class="block text-text-muted">
+                        {t("Unas {n} piezas · se parece {p} %", { n: o.pieces, p: Math.round(o.likeness * 100) })}
+                        {o.thin_kept > 0 ? ` · ${t("engrosa partes finas")}` : ""}
+                      </span>
+                    </button>
+                  )}
+                </For>
+                <Note>{t("Largo × alto. El recomendado es el más chico que ya se parece bien al modelo.")}</Note>
+              </div>
+            )}
+          </Show>
         </Show>
       </Section>
       <Section title={t("Corrimiento de la rejilla")}>

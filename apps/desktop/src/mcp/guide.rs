@@ -179,6 +179,7 @@ Texture: `print_skin` {\"pattern\": \"diamonds\", \"zone\": {\"directions\": [\"
         "\
 Converts the active mesh model into a model built from interlocking bricks: standard bricks fill the inside and custom
 pieces form the outer shell. Workflow:
+0. `print_bricks_sizes` compares sizes first (pieces and likeness to the model) and recommends one.
 1. Pick the object (`mesh_import`, or make it active) and run `print_bricks_plan` {\"height_plates\": 36, \"size\": \"double\",
    \"hollow\": true}: it only splits and reports, so repeat it with other settings until the warnings are fine
    (`best_fit: true` shifts the grid to follow the shape). `job` gives the full settings for total control.

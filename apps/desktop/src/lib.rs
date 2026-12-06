@@ -274,6 +274,7 @@ pub fn run() {
             commands::subdivide_mesh,
             commands::export_print3d_piece,
             bricks::bricks_fit_scale,
+            bricks::bricks_sizes,
             bricks::bricks_best_offset,
             bricks::bricks_plan,
             bricks::bricks_view,

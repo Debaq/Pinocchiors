@@ -361,6 +361,11 @@ L5 (la parte más difícil) → L7 → L8 → L6 → L9 → L10 → L11.
   de la orilla es una pendiente 2×1 o 2×2. Entran como piezas ya puestas; si alguna
   debilita el armado se dejan fuera por tandas. Elefante a 33 botones: 35 pendientes,
   calidad OK. Falta de B2: pendientes invertidas (panza), curvas y esquinas.
+- 2026-12-06 (B3 en código): asistente de tamaño (`size_options`, comando `bricks_sizes`,
+  herramienta `print_bricks_sizes`, botón «Ayúdame a elegir el tamaño»): mide el armado
+  en varios anchos sin repartir (7 tamaños del elefante en 11 s), con piezas estimadas y
+  parecido al modelo, y recomienda el más chico que ya se parece (≥ 85 % y sin engrosar
+  partes finas).
 
 ## Pendiente
 

@@ -15,7 +15,7 @@ use crate::calibrations::CalTarget;
 use crate::mcp::schema::{array, boolean, integer, number_in, object, one_of, string, Prop};
 use pinocchio_print3d::{BrickFit, BrickJob, BrickSystem};
 
-pub const TOOLS: &[Tool] = &[PLAN, BUILD, PARTS, PARTS_CSV, STEPS, PLATES, FIT_STRIP, FIT_SAVE, PIECE_OPEN, PIECE_RETURN, PIECE_RELEASE];
+pub const TOOLS: &[Tool] = &[SIZES, PLAN, BUILD, PARTS, PARTS_CSV, STEPS, PLATES, FIT_STRIP, FIT_SAVE, PIECE_OPEN, PIECE_RETURN, PIECE_RELEASE];
 
 const PLAN_FIRST: &str = "run `print_bricks_plan` first (it splits the active model into bricks)";
 
@@ -283,6 +283,50 @@ fn plan(ctx: &Ctx, args: &Value) -> Result<Output, Fail> {
 }
 
 // ─── Crear ──────────────────────────────────────────────────────────────────
+
+const SIZES: Tool = Tool {
+    name: "print_bricks_sizes",
+    title: "Which size to build the brick model",
+    description: "Before `print_bricks_plan` (blocks mode): measures the active mesh model built at several widths \
+(in studs, the longer side) without laying out the pieces, so it is fast. For each: size in mm, estimated pieces, \
+likeness to the model (100% = same volume in the same place) and whether thin parts had to be thickened. Marks the \
+recommended one: the smallest that already looks like the model. Use its width as `width_studs` in the plan. \
+Example: {\"widths\": [16, 24, 32, 48]}.",
+    input: || {
+        let mut props = system_props();
+        props.extend([
+            ("widths", array("Widths to try, in studs (default 12, 16, 24, 32, 40, 48, 64)", integer("Studs", 2)), false),
+            ("min_fill", number_in("How full a surface cell must be to get a piece, 0-1 (default 0.5)", 0.05, 0.95), false),
+        ]);
+        object(&props)
+    },
+    effect: Effect::Read,
+    run: sizes,
+};
+
+fn sizes(ctx: &Ctx, args: &Value) -> Result<Output, Fail> {
+    need_model(ctx)?;
+    let job = make_job(args)?;
+    let r = ctx.call("bricks_sizes", json!({ "job": job, "widths": args.get("widths").cloned().unwrap_or(Value::Null) }))?;
+    let list = r.as_array().cloned().unwrap_or_default();
+    let f = |v: &Value| v.as_f64().unwrap_or(0.0);
+    let mut lines = vec![format!("{} sizes measured (pieces are an estimate).", list.len())];
+    for o in &list {
+        lines.push(format!(
+            "  {} studs wide: {:.0} x {:.0} x {:.0} mm (X, height, Z), about {} pieces, likeness {:.0}%{}{}",
+            o["width_studs"],
+            f(&o["size_mm"][0]),
+            f(&o["size_mm"][1]),
+            f(&o["size_mm"][2]),
+            o["pieces"],
+            f(&o["likeness"]) * 100.0,
+            if o["thin_kept"].as_u64().unwrap_or(0) > 0 { ", thin parts thickened" } else { "" },
+            if o["recommended"] == true { "  <- recommended" } else { "" }
+        ));
+    }
+    lines.push("Next: `print_bricks_plan` with the chosen `width_studs`.".into());
+    Ok(Output::new(lines.join("\n"), json!({ "sizes": list })))
+}
 
 const BUILD: Tool = Tool {
     name: "print_bricks_build",

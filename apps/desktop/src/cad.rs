@@ -5416,6 +5416,7 @@ pub mod bridge {
             "bricks_fit_strip" => ok(crate::bricks::bricks_fit_strip_impl(state, arg(args, "system")?, arg(args, "resin")?, arg(args, "add")?, arg(args, "contour")?)?),
             "bricks_solve_contour" => ok(crate::bricks::bricks_solve_contour_impl(state, arg(args, "system")?, arg(args, "measured")?, arg(args, "printedWith")?, arg(args, "target")?)?),
             "bricks_fit_check" => ok(crate::bricks::bricks_fit_check_impl(state, arg(args, "system")?, arg(args, "fit")?)?),
+            "bricks_sizes" => ok(crate::bricks::bricks_sizes_impl(state, arg(args, "job")?, arg(args, "widths")?)?),
             "bricks_fab_colors" => ok(crate::bricks::fab_colors_impl(state)),
             "bricks_solve_fit_round" => ok(crate::bricks::bricks_solve_fit_round_impl(state, arg(args, "system")?, arg(args, "resin")?, arg(args, "fit")?, arg(args, "chosen")?, arg(args, "target")?)?),
             "bricks_solve_fit" => ok(crate::bricks::bricks_solve_fit_impl(state, arg(args, "system")?, arg(args, "resin")?, arg(args, "chosen")?, arg(args, "holeComp")?, arg(args, "target")?)?),
