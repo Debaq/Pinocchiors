@@ -335,6 +335,8 @@ export const BricksPanel: Component<BricksPanelProps> = (props) => {
           <Note>{t("Cuánto debe ocupar el modelo una celda del borde para que lleve pieza. Más bajo = modelo más gordo; más alto = más flaco.")}</Note>
           <Checkbox small label={t("Solo ladrillos de alto completo")} checked={job().blocks.bricks_only} onChange={(v) => patch({ blocks: { ...job().blocks, bricks_only: v } })} hint={t("La forma se ajusta a pisos de un ladrillo y las placas solo se usan para trabar: muchas menos piezas y más fácil de armar.")} />
           <Checkbox small label={t("Núcleos propios en el centro")} checked={job().blocks.core} onChange={(v) => patch({ blocks: { ...job().blocks, core: v } })} hint={t("El centro, que no se ve, se llena con pocas piezas grandes impresas en vez de muchos ladrillos.")} />
+          <NumberInput label={t("Unir ladrillos en piezas de hasta")} suffix={t("botones")} value={job().blocks.fuse_studs} min={0} max={64} step={1} onChange={(v) => patch({ blocks: { ...job().blocks, fuse_studs: Math.max(0, Math.round(v)) } })} />
+          <Note>{t("Los ladrillos vecinos del mismo color se imprimen juntos como una sola pieza grande, que sigue encajando con botones y sale sin soportes. Muchas menos piezas que imprimir y armar. Con 0 cada ladrillo es una pieza.")}</Note>
           <Checkbox small label={t("Pendientes en los escalones")} checked={job().blocks.slopes} onChange={(v) => patch({ blocks: { ...job().blocks, slopes: v } })} hint={t("Cambia el ladrillo de la orilla de cada escalón por una pendiente: las curvas se ven más suaves. Solo donde no debilita el armado.")} />
         </Show>
       </Section>
@@ -343,7 +345,10 @@ export const BricksPanel: Component<BricksPanelProps> = (props) => {
           <Section title={t("Calidad del armado")}>
             <Note tone={q().ok ? "ok" : "warn"}>{q().ok ? t("Listo para armar: todo trabado, estable y sin agarres débiles") : t("Todavía no está para entregar: revisa los avisos")}</Note>
             <p class="text-[11px] text-text">{t("{n} piezas", { n: q().pieces })}</p>
-            <Show when={(summary()?.blocks?.cores ?? 0) > 0}>
+            <Show when={(summary()?.blocks?.fused ?? 0) > 0}>
+              <p class="text-[11px] text-text-muted">{t("{n} piezas unidas, que juntan {m} ladrillos", { n: summary()?.blocks?.fused ?? 0, m: summary()?.blocks?.fused_bricks ?? 0 })}</p>
+            </Show>
+            <Show when={(summary()?.blocks?.cores ?? 0) > 0 && (summary()?.blocks?.fused ?? 0) === 0}>
               <p class="text-[11px] text-text-muted">{t("{n} núcleos propios en el centro", { n: summary()?.blocks?.cores ?? 0 })}</p>
             </Show>
             <Show when={(summary()?.blocks?.slopes ?? 0) > 0}>

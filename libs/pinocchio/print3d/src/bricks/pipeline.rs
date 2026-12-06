@@ -19,8 +19,9 @@ use serde::{Deserialize, Serialize};
 use super::blocks::{BlocksConfig, BlocksReport, block_colors, block_grid, plan_core, plan_slopes, spread_zones};
 use super::colors::{BrickPalette, ColorOverrides, PieceColor, SurfaceColors, apply_colors_with, cell_colors_with, color_shell_with};
 use super::layout::{LayoutConfig, LayoutReport, layout_interior};
-use super::shell::{LockedShell, ShellConfig, ShellPlan, ShellReport, assembly_order, build_shell_with, plan_shell_locked, prepare_grid};
-use super::types::{BrickColor, BrickFit, BrickGrid, BrickModel, BrickPiece, CellPos, CellState};
+use super::fuse::{Lump, fuse_pieces, lump_mesh};
+use super::shell::{LockedShell, ShellConfig, ShellDraft, ShellPlan, ShellReport, assembly_order, build_shell_with, plan_shell_locked, prepare_grid};
+use super::types::{BrickColor, BrickFit, BrickGrid, BrickModel, BrickPiece, CellPos, CellState, ShellPiece};
 use super::voxel::{GridConfig, GridTarget, fit_scale, voxelize, voxelize_fill};
 use crate::error::Result;
 
@@ -113,6 +114,8 @@ pub struct BrickPlanned {
     pub stale: Vec<u32>,
     /// Modo de bloques: celdas llenas, partes finas conservadas y migas quitadas
     pub blocks: BlocksReport,
+    /// Modo de bloques: piezas unidas (cada una va también en `plan.pieces`, con sus celdas)
+    pub lumps: Vec<Lump>,
 }
 
 /// Las fijadas del interior que siguen cabiendo en la rejilla (todas sus celdas
@@ -163,7 +166,7 @@ pub fn plan_bricks(mesh: &Mesh, surface: Option<&SurfaceColors>, job: &BrickJob)
     let order = assembly_order(&interior, &plan);
     stale.extend(plan.stale.iter().copied());
     stale.sort_unstable();
-    Ok(BrickPlanned { grid, interior, layout, plan, cell_colors, piece_colors, order, stale, blocks: BlocksReport::default() })
+    Ok(BrickPlanned { grid, interior, layout, plan, cell_colors, piece_colors, order, stale, blocks: BlocksReport::default(), lumps: Vec::new() })
 }
 
 /// El reparto del modo «de bloques»: todas las piezas son de catálogo y van en
@@ -263,9 +266,38 @@ fn plan_blocks(mesh: &Mesh, surface: Option<&SurfaceColors>, job: &BrickJob) -> 
             }
         }
     }
-    let plan = ShellPlan::default();
+    // Piezas unidas: ladrillos vecinos del mismo color que se imprimen como una sola
+    let mut plan = ShellPlan::default();
+    let mut lumps: Vec<Lump> = Vec::new();
+    let mut piece_colors: Vec<PieceColor> = Vec::new();
+    if job.blocks.fuse_studs >= 2 {
+        let max_plates = (job.blocks.fuse_studs as Real * grid.system.pitch / grid.system.plate_height).floor() as i32;
+        let groups = fuse_pieces(&interior, job.blocks.fuse_studs as i32, max_plates.max(3));
+        let mut gone: HashSet<usize> = HashSet::new();
+        for g in groups {
+            next += 1;
+            while layout_cfg.reserved.contains(&next) {
+                next += 1;
+            }
+            let color = interior[g[0]].color;
+            let lump = Lump { id: next, pieces: g.iter().map(|&i| interior[i].clone()).collect(), color };
+            if let Some(i) = color.and_then(|c| job.palette.colors.iter().position(|p| p.rgb == c)) {
+                piece_colors.push(PieceColor { id: lump.id, color: i, purity: 1.0 });
+            }
+            plan.pieces.push(ShellDraft { id: lump.id, cells: lump.cells(), slivers: Vec::new(), locked: false });
+            blocks.fused_bricks += g.len();
+            gone.extend(g);
+            lumps.push(lump);
+        }
+        blocks.fused = lumps.len();
+        let mut k = 0;
+        interior.retain(|_| {
+            k += 1;
+            !gone.contains(&(k - 1))
+        });
+    }
     let order = assembly_order(&interior, &plan);
-    Ok(BrickPlanned { grid, interior, layout, plan, cell_colors, piece_colors: Vec::new(), order, stale, blocks })
+    Ok(BrickPlanned { grid, interior, layout, plan, cell_colors, piece_colors, order, stale, blocks, lumps })
 }
 
 /// Qué tan bueno quedó un armado de bloques: lo que se mira para decir «está para entregar»
@@ -291,7 +323,7 @@ pub struct BlocksQuality {
 
 /// Mide un armado de bloques contra su modelo (`mesh` en mm, la misma del reparto)
 pub fn blocks_quality(mesh: &Mesh, planned: &BrickPlanned) -> BlocksQuality {
-    let pieces = planned.interior.len();
+    let pieces = planned.interior.len() + planned.lumps.len();
     let tiny = planned.interior.iter().filter(|p| p.shape.studs == [1, 1] && p.shape.plates == 1).count();
     let cell = planned.grid.system.cell_size();
     let built = planned.grid.count(CellState::Inside) as Real * cell[0] * cell[1] * cell[2];
@@ -387,7 +419,7 @@ pub fn size_options(mesh: &Mesh, job: &BrickJob, widths: &[u32]) -> Result<Vec<S
             plates: n[1],
             size_mm: [n[0] as Real * cell[0], n[1] as Real * cell[1], n[2] as Real * cell[2]],
             cells,
-            pieces: (cells as Real / if job.blocks.bricks_only { CELLS_PER_PIECE_TALL } else { CELLS_PER_PIECE }).round().max(1.0) as usize,
+            pieces: (cells as Real / if job.blocks.fuse_studs >= 2 { CELLS_PER_PIECE_FUSED } else if job.blocks.bricks_only { CELLS_PER_PIECE_TALL } else { CELLS_PER_PIECE }).round().max(1.0) as usize,
             likeness: (1.0 - wrong / model_cells).clamp(0.0, 1.0),
             thin_kept: report.thin_kept,
             recommended: false,
@@ -410,6 +442,8 @@ const CORE_MAX_BRICKS: i32 = 6;
 const CELLS_PER_PIECE: Real = 6.2;
 /// Lo mismo con solo ladrillos de alto completo y núcleos
 const CELLS_PER_PIECE_TALL: Real = 12.5;
+/// Lo mismo con los ladrillos unidos en piezas grandes
+const CELLS_PER_PIECE_FUSED: Real = 95.0;
 
 /// Da forma a la cáscara de un modelo ya repartido y devuelve el modelo armado
 pub fn build_bricks(mesh: &Mesh, planned: &BrickPlanned, job: &BrickJob) -> Result<(BrickModel, ShellReport)> {
@@ -421,7 +455,13 @@ pub fn build_bricks(mesh: &Mesh, planned: &BrickPlanned, job: &BrickJob) -> Resu
 pub fn build_bricks_with(mesh: &Mesh, planned: &BrickPlanned, job: &BrickJob, retouched: &HashMap<u32, Mesh>) -> Result<(BrickModel, ShellReport)> {
     if job.mode == BrickMode::Blocks {
         // todo es de catálogo y ya trae su color: no hay nada que tallar
-        return Ok((BrickModel { grid: planned.grid.clone(), interior: planned.interior.clone(), shell: Vec::new() }, ShellReport::default()));
+        let shell = planned
+            .lumps
+            .iter()
+            .map(|l| Ok(ShellPiece { id: l.id, cells: l.cells(), mesh: lump_mesh(&planned.grid.system, &job.fit, planned.grid.origin, &l.pieces)?, color: l.color, locked: false }))
+            .collect::<Result<Vec<_>>>()?;
+        let report = ShellReport { pieces: shell.len(), ..Default::default() };
+        return Ok((BrickModel { grid: planned.grid.clone(), interior: planned.interior.clone(), shell }, report));
     }
     let (shell, report) = build_shell_with(mesh, &planned.grid, &planned.interior, &planned.plan, &job.fit, &job.shell, retouched, None)?;
     let mut model = BrickModel { grid: planned.grid.clone(), interior: planned.interior.clone(), shell };
@@ -466,7 +506,8 @@ mod tests {
         let (pos, tri) = triangles(&mesh);
         let colors = pos.iter().map(|p| if p.y() > 28.0 { [220, 30, 30] } else { [30, 60, 200] }).collect();
         let surface = SurfaceColors::new(pos.iter().map(|p| [p.x(), p.y(), p.z()]).collect(), tri.iter().map(|t| t.map(|i| i as u32)).collect(), SurfaceColorData::PerVertex(colors)).unwrap();
-        let job = BrickJob { palette: BrickPalette::basic(), ..Default::default() };
+        let mut job = BrickJob { palette: BrickPalette::basic(), ..Default::default() };
+        job.blocks.fuse_studs = 0;
         assert_eq!(job.mode, BrickMode::Blocks);
         let planned = plan_bricks(&mesh, Some(&surface), &job).unwrap();
         // todo de catálogo: sin cáscara y sin celdas de borde
@@ -489,6 +530,44 @@ mod tests {
         let (model, report) = build_bricks(&mesh, &planned, &job).unwrap();
         assert!(model.shell.is_empty() && report.empty == 0);
         assert_eq!(model.interior.len(), planned.interior.len());
+    }
+
+    #[test]
+    fn fused_blocks_on_a_sphere() {
+        let mesh = sphere(28.0);
+        let (pos, tri) = triangles(&mesh);
+        let colors = pos.iter().map(|p| if p.y() > 28.0 { [220, 30, 30] } else { [30, 60, 200] }).collect();
+        let surface = SurfaceColors::new(pos.iter().map(|p| [p.x(), p.y(), p.z()]).collect(), tri.iter().map(|t| t.map(|i| i as u32)).collect(), SurfaceColorData::PerVertex(colors)).unwrap();
+        let mut job = BrickJob { palette: BrickPalette::basic(), ..Default::default() };
+        job.blocks.fuse_studs = 0;
+        let loose = plan_bricks(&mesh, Some(&surface), &job).unwrap();
+        job.blocks.fuse_studs = 8;
+        let planned = plan_bricks(&mesh, Some(&surface), &job).unwrap();
+        // muchas menos piezas, y las mismas celdas
+        let total = planned.interior.len() + planned.lumps.len();
+        assert!(total * 2 < loose.interior.len(), "{total} piezas unidas de {} ladrillos", loose.interior.len());
+        assert_eq!(planned.blocks.fused, planned.lumps.len());
+        assert_eq!(planned.order.len(), total);
+        let cells = |p: &BrickPlanned| p.interior.iter().map(|b| b.cells().count()).sum::<usize>() + p.lumps.iter().map(|l| l.cells().len()).sum::<usize>();
+        assert_eq!(cells(&planned), cells(&loose));
+        for l in &planned.lumps {
+            // un color, cabe en el tope y tiene la base plana
+            assert!(l.pieces.iter().all(|b| b.color == l.color));
+            let size = l.size();
+            assert!(size[0] <= 8 && size[2] <= 8, "{size:?}");
+            let set: HashSet<CellPos> = l.cells().into_iter().collect();
+            let floor = set.iter().map(|c| c[1]).min().unwrap();
+            // base plana, salvo aleros de un botón pegados a una celda apoyada
+            let solid = |c: CellPos| c[1] == floor || set.contains(&[c[0], c[1] - 1, c[2]]);
+            assert!(set.iter().all(|&c| solid(c) || [[1, 0], [-1, 0], [0, 1], [0, -1]].iter().any(|d| { let nb = [c[0] + d[0], c[1], c[2] + d[1]]; set.contains(&nb) && solid(nb) })));
+        }
+        let (model, report) = build_bricks(&mesh, &planned, &job).unwrap();
+        assert_eq!(model.shell.len(), planned.lumps.len());
+        assert_eq!(report.pieces, model.shell.len());
+        assert!(model.shell.iter().all(|p| p.mesh.is_closed() && p.color.is_some()));
+        // pasos y placas salen con las piezas unidas
+        let steps = build_steps(&model, &planned.order, &StepConfig::default());
+        assert_eq!(steps.iter().map(|s| s.pieces.len()).sum::<usize>(), total);
     }
 
     #[test]

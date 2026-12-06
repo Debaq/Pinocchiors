@@ -382,6 +382,20 @@ L5 (la parte más difícil) → L7 → L8 → L6 → L9 → L10 → L11.
   Las zonas de color ahora pasan hacia adentro (`spread_zones`): antes el color obligaba
   a poner una placa en toda la superficie. Elefante a 33 botones: de 1170 a 602 piezas,
   20 núcleos, 76 pendientes, 6 % de placas 1×1, calidad OK.
+- 2026-12-06 (segunda corrección: «602 piezas solo para imprimir un elefante es
+  descabellado; una pieza central grande y que crezca hacia los lados»): **piezas unidas**
+  (`fuse.rs`, `BlocksConfig.fuse_studs`, 16 por defecto, 0 = no unir). Los ladrillos
+  vecinos del mismo color se imprimen como una sola pieza grande (`fuse_pieces`) con base
+  plana, botones en cada techo libre y el encaje solo abajo (`lump_mesh`); un ladrillo
+  puede sobresalir un botón como alero, con rampa por debajo, así nada pide soportes.
+  Nunca se traban entre sí (una no queda encima y debajo de otra). Van en `planned.lumps`
+  y, para la app, como piezas de `plan.pieces` / `model.shell` con la etiqueta «pieza
+  unida». Elefante a 33 botones: de 602 a 80 piezas. Se midió antes un núcleo con botones
+  hacia los costados cubierto con placas: da más piezas (787), no menos, porque las curvas
+  parten cada cara en terrazas chicas. Lo que frena unir más es solo la regla de «sin
+  soportes» (voladizos de más de un botón). Falta: marcar las costuras de los ladrillos
+  en las piezas unidas (hoy salen lisas de costado), bisel de base, y que el dibujo del
+  instructivo muestre las rampas.
 
 ## Pendiente
 

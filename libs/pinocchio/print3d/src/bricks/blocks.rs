@@ -42,11 +42,14 @@ pub struct BlocksConfig {
     pub bricks_only: bool,
     /// Rellena el centro con piezas propias grandes (núcleos) en vez de muchos ladrillos
     pub core: bool,
+    /// Une ladrillos vecinos del mismo color en piezas grandes de hasta este lado (en botones).
+    /// Menos de 2 = no unir: cada ladrillo es una pieza
+    pub fuse_studs: u32,
 }
 
 impl Default for BlocksConfig {
     fn default() -> Self {
-        Self { min_fill: 0.5, thin_fill: 0.18, min_group: 6, slopes: true, bricks_only: true, core: true }
+        Self { min_fill: 0.5, thin_fill: 0.18, min_group: 6, slopes: true, bricks_only: true, core: true, fuse_studs: 16 }
     }
 }
 
@@ -68,6 +71,12 @@ pub struct BlocksReport {
     pub slope_spots: usize,
     /// Celdas quitadas por ser migas
     pub crumbs: usize,
+    /// Piezas unidas (varios ladrillos impresos como una sola)
+    #[serde(default)]
+    pub fused: usize,
+    /// Ladrillos que quedaron dentro de piezas unidas
+    #[serde(default)]
+    pub fused_bricks: usize,
 }
 
 /// Pasos que crece una parte fina hacia el cuerpo para quedar unida

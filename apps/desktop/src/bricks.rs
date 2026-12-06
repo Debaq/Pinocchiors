@@ -181,7 +181,7 @@ fn summarize(planned: &BrickPlanned, job: &p3d::BrickJob, scale: f64, mesh: &Mes
     if blocks_mode {
         // todas las piezas son de catálogo: se cuentan por el color que llevan
         for c in &job.palette.colors {
-            let n = planned.interior.iter().filter(|p| p.color == Some(c.rgb)).count();
+            let n = planned.interior.iter().filter(|p| p.color == Some(c.rgb)).count() + planned.lumps.iter().filter(|l| l.color == Some(c.rgb)).count();
             if n > 0 {
                 colors.push(ColorCount { name: c.name.clone(), rgb: c.rgb, pieces: n });
             }
@@ -624,7 +624,9 @@ fn build_pieces(model: &BrickModel, fit: &BrickFit, k: f64, standard: bool, shel
             if p.mesh.vertices.is_empty() {
                 continue;
             }
-            add(format!("{} cáscara", p.id), remap(&p.mesh, |q| q * inv_k));
+            // de bloques no hay cáscara: lo que va aquí son las piezas unidas
+            let kind = if model.grid.count(p3d::CellState::Border) == 0 { "pieza unida" } else { "cáscara" };
+            add(format!("{} {kind}", p.id), remap(&p.mesh, |q| q * inv_k));
         }
     }
     out.sort_by_key(|p| p.label.split(' ').next().and_then(|n| n.parse::<u32>().ok()).unwrap_or(u32::MAX));
@@ -714,8 +716,9 @@ fn fab_piece_rgb(state: &AppState, pieces: &[p3d::LabeledPiece]) -> Vec<Option<[
     for p in &model.interior {
         known.insert(p.id, (p.shape.label(), p.color));
     }
+    let custom = if model.grid.count(p3d::CellState::Border) == 0 { "pieza unida" } else { "cáscara" };
     for p in &model.shell {
-        known.insert(p.id, ("cáscara".to_string(), p.color));
+        known.insert(p.id, (custom.to_string(), p.color));
     }
     pieces
         .iter()

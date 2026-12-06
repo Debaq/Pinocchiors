@@ -542,8 +542,15 @@ fn bricks_from_a_block() {
     let (text, _, err) = call(&s, "print_bricks_build", json!({}));
     assert!(err, "{text}");
 
-    // De bloques (lo normal): todo con piezas de catálogo, sin cáscara
+    // De bloques con los ladrillos unidos (lo normal): un bloque macizo sale como una sola pieza grande
     let (text, data) = ok(&s, "print_bricks_plan", json!({ "size": "standard" }));
+    assert!(text.contains("joined pieces") && data["blocks"]["fused"] == 1 && data["quality"]["pieces"] == 1, "{text}");
+    let (text, data) = ok(&s, "print_bricks_build", json!({}));
+    assert_eq!(data["piece_count"].as_u64(), Some(1), "{text}");
+    assert!(data["pieces"][0]["label"].as_str().is_some_and(|l| l.contains("pieza unida")), "{text}");
+
+    // De bloques sin unir: todo con piezas de catálogo, sin cáscara
+    let (text, data) = ok(&s, "print_bricks_plan", json!({ "size": "standard", "fuse_studs": 0 }));
     assert!(text.contains("Blocks") && data["shell_pieces"] == 0, "{text}");
     assert!(data["quality"]["ok"] == true, "{text}");
     let (text, data) = ok(&s, "print_bricks_build", json!({}));

@@ -22,6 +22,7 @@ mod blocks;
 mod booklet;
 mod colors;
 mod engrave;
+mod fuse;
 mod layout;
 mod output;
 mod parts;
@@ -38,6 +39,8 @@ pub use booklet::*;
 pub use colors::*;
 #[allow(unused_imports)]
 pub use engrave::*;
+#[allow(unused_imports)]
+pub use fuse::*;
 #[allow(unused_imports)]
 pub use layout::*;
 #[allow(unused_imports)]

@@ -292,18 +292,18 @@ fn rect_edges(x0: Real, z0: Real, x1: Real, z1: Real) -> Vec<(P2, P2)> {
     vec![([x0, z0], [x1, z0]), ([x1, z0], [x1, z1]), ([x1, z1], [x0, z1]), ([x0, z1], [x0, z0])]
 }
 
-fn boxed(lo: V3, hi: V3) -> Manifold {
+pub(super) fn boxed(lo: V3, hi: V3) -> Manifold {
     Manifold::cube(Vec3::new(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]), false).translate(Vec3::new(lo[0], lo[1], lo[2]))
 }
 
 /// Cilindro (o tronco de cono) vertical entre `y0` e `y1`
-fn cyl_y(cx: Real, cz: Real, r0: Real, r1: Real, y0: Real, y1: Real) -> Manifold {
+pub(super) fn cyl_y(cx: Real, cz: Real, r0: Real, r1: Real, y0: Real, y1: Real) -> Manifold {
     Manifold::cylinder(y1 - y0, r0, r1, BRICK_CIRCLE_SEGMENTS).rotate(-90.0, 0.0, 0.0).translate(Vec3::new(cx, y0, cz))
 }
 
 /// Prisma convexo: el polígono `poly` (antihorario en `(u, v)` con `u × v = w`) se
 /// extruye a lo largo de `w` entre `t0` y `t1`, desde el origen `o`
-fn extrude_poly(poly: &[P2], o: V3, u: V3, v: V3, w: V3, t0: Real, t1: Real) -> Manifold {
+pub(super) fn extrude_poly(poly: &[P2], o: V3, u: V3, v: V3, w: V3, t0: Real, t1: Real) -> Manifold {
     let n = poly.len();
     let pt = |a: P2, t: Real| -> V3 { std::array::from_fn(|k| o[k] + u[k] * a[0] + v[k] * a[1] + w[k] * t) };
     let mut props = Vec::with_capacity(n * 6);
@@ -337,7 +337,7 @@ fn chamfer_strip(a: P2, b: P2, c: Real) -> Manifold {
     extrude_poly(&tri, [b[0], 0.0, b[1]], [-n[0], 0.0, -n[1]], [0.0, 1.0, 0.0], [-u[0], 0.0, -u[1]], -eps, len + eps)
 }
 
-fn from_manifold(m: &Manifold) -> Mesh {
+pub(super) fn from_manifold(m: &Manifold) -> Mesh {
     let gl = m.get_mesh_gl64(0);
     let np = (gl.num_prop as usize).max(3);
     let v: Vec<Vector3> = gl.vert_properties.chunks(np).map(|c| Vector3::new(c[0], c[1], c[2])).collect();
