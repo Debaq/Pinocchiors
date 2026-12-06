@@ -170,7 +170,31 @@ Texture: `print_skin` {\"pattern\": \"diamonds\", \"zone\": {\"directions\": [\"
 7. Printers on the network: `printer_list`, `printer_status` (reads everything: progress, temperatures, Z offset,
    bed mesh, history, files). Acting on a printer (`printer_control`: Z offset, temperatures, moving, calibrations,
    G-code, reprint…; `printer_send`: upload/print a G-code) ONLY when the user asks; the user approves each one.
-8. Tuning a filament printer: see the `calibration` topic.",
+8. Tuning a filament printer: see the `calibration` topic.
+9. Brick-built models of a figure: see the `bricks` topic.",
+    ),
+    (
+        "bricks",
+        "Turning a model into a buildable brick model (interlocking bricks)",
+        "\
+Converts the active mesh model into a model built from interlocking bricks: standard bricks fill the inside and custom
+pieces form the outer shell. Workflow:
+1. Pick the object (`mesh_import`, or make it active) and run `print_bricks_plan` {\"height_plates\": 36, \"size\": \"double\",
+   \"hollow\": true}: it only splits and reports, so repeat it with other settings until the warnings are fine
+   (`best_fit: true` shifts the grid to follow the shape). `job` gives the full settings for total control.
+2. `print_bricks_build` makes the pieces (slow on big models). `print_bricks_parts` (parts list, `csv: true` for CSV text;
+   `print_bricks_parts_csv` writes a file) and `print_bricks_steps` (assembly order) work from the plan.
+3. `print_bricks_plates` chooses what to print (`shell_only: true` when the standard bricks are bought), then `print_plates`.
+4. Before a big model print the fit strip: `print_bricks_fit_strip`, try the numbered positions on a brick, and register the
+   one that fit with `print_bricks_fit_save` (only what the user confirmed); pass its `stud_clearance` to the plan.
+Tips:
+- Size `double` (16 mm studs) is much easier in filament with a 0.4 mm nozzle; `standard` (8 mm) fits bought bricks but is at
+  the limit of filament (resin is fine). `custom` loses compatibility.
+- Use `hollow` for big models: far fewer pieces and less weight (walls, floor/ceiling and columns inside).
+- `loose` shell pieces have little grip: they stay but should be glued. `blocked` ones cannot be placed by dropping them
+  straight down: change `band_plates`, `max_studs` or the grid shift (`best_fit`), or split the shape.
+- Loose groups or weak-grip pieces in the interior mean it is not interlocked; `stable: false` means it would tip over.
+- Say \"bricks\" or \"compatible bricks\" to the user; never brand names.",
     ),
     (
         "calibration",

@@ -13,6 +13,9 @@
 //! quitar para alojarla (`Holes`: agujeros de montaje, paso del eje, bolsillo
 //! del imán, ventanas de los conectores) y, si corresponde, lo que hay que
 //! agregar para sostenerla (`Mounts`: postes de una placa).
+//!
+//! Los ladrillos de encaje ([`bricks`]) no son comprados: se fabrican como
+//! cualquier pieza del diseño.
 
 use cad_occt::{Curve, Frame, Shape};
 use serde::{Deserialize, Serialize};
@@ -22,6 +25,7 @@ use crate::standard::{Local, e};
 
 mod boards;
 mod boards_data;
+pub mod bricks;
 mod fasteners;
 mod magnets;
 mod modules;
@@ -75,11 +79,14 @@ pub struct LibraryPart {
     /// Placas: altura de los postes (la placa queda encima de ellos)
     #[serde(default, skip_serializing_if = "is_zero")]
     pub lift: f64,
+    /// Ladrillos: medidas y encaje propios (mandan sobre la variante)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brick: Option<bricks::BrickSetup>,
 }
 
 impl LibraryPart {
     pub fn new(item: &str, variant: &str) -> Self {
-        LibraryPart { item: item.into(), variant: variant.into(), length: None, role: LibraryRole::Part, depth: 0.0, clearance: 0.0, lift: 0.0 }
+        LibraryPart { item: item.into(), variant: variant.into(), length: None, role: LibraryRole::Part, depth: 0.0, clearance: 0.0, lift: 0.0, brick: None }
     }
 }
 
@@ -94,6 +101,7 @@ pub enum Category {
     Fasteners,
     Motion,
     Modules,
+    Bricks,
 }
 
 /// Una variante para elegir en el panel.
@@ -147,6 +155,7 @@ fn items() -> &'static [Item] {
         v.extend(fasteners::items());
         v.extend(motion::items());
         v.extend(modules::items());
+        v.extend(bricks::items());
         v
     })
 }
@@ -168,6 +177,11 @@ pub(crate) fn variant<'a, T>(table: &'a [(&'static str, T)], id: &str) -> &'a T 
 /// Nombre para mostrar: «NEMA 17 · 48 mm», «Perfil 2020 · 350 mm».
 pub fn describe(p: &LibraryPart) -> String {
     let Ok(it) = item(&p.item) else { return p.item.clone() };
+    if p.role == LibraryRole::Part
+        && let Some(name) = bricks::describe(p)
+    {
+        return name;
+    }
     let variant = it.meta.variants.iter().find(|v| v.id == p.variant).or(it.meta.variants.first());
     let mut out = it.meta.name.to_string();
     if let Some(v) = variant.filter(|v| !v.label.is_empty() && it.meta.variants.len() > 1) {
@@ -209,7 +223,7 @@ pub fn build(frame: Frame, p: &LibraryPart) -> R<Shape> {
 
 /// Las de rol pieza son compradas (no se fabrican ni se mandan a imprimir).
 pub fn is_purchased(p: &LibraryPart) -> bool {
-    p.role == LibraryRole::Part
+    p.role == LibraryRole::Part && !bricks::is_brick(&p.item)
 }
 
 // ─── Ayudas de geometría en el marco local ──────────────────────────────────

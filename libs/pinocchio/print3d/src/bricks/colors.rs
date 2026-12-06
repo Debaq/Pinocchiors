@@ -612,7 +612,7 @@ mod tests {
     }
 
     fn plan_of(pieces: &[(u32, Vec<CellPos>)]) -> ShellPlan {
-        ShellPlan { pieces: pieces.iter().map(|(id, cells)| ShellDraft { id: *id, cells: cells.clone(), slivers: vec![] }).collect(), ..Default::default() }
+        ShellPlan { pieces: pieces.iter().map(|(id, cells)| ShellDraft { id: *id, cells: cells.clone(), slivers: vec![], locked: false }).collect(), ..Default::default() }
     }
 
     #[test]

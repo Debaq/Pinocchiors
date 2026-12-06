@@ -727,9 +727,11 @@ export interface LibraryPart {
   clearance?: number;
   /** Placas: alto de los postes */
   lift?: number;
+  /** Ladrillos: medidas y encaje propios (mandan sobre la variante) */
+  brick?: { system: unknown; fit: unknown };
 }
 
-export type LibraryCategory = "motors" | "profiles" | "boards" | "magnets" | "fasteners" | "motion" | "modules";
+export type LibraryCategory = "motors" | "profiles" | "boards" | "magnets" | "fasteners" | "motion" | "modules" | "bricks";
 
 /** Una pieza del catálogo de la biblioteca */
 export interface CatalogItem {
@@ -1052,7 +1054,7 @@ export type FeatureKind =
   /** Mueve o gira piezas enteras (vacío = todas); `copy` deja las originales y agrega las copias */
   | { type: "transform"; parts: PartId[]; motion: Motion; copy: boolean }
   | { type: "split"; plane: PlaneSpec; flip: boolean }
-  | { type: "import"; format: "step" | "brep" | "iges"; data: number[]; op: BodyOp }
+  | { type: "import"; format: "step" | "brep" | "iges" | "mesh"; data: number[]; op: BodyOp }
   /** Piezas de otra pestaña de diseño (`parts` vacío = todas), en la configuración por nombre; se rehacen cuando cambia el original */
   | { type: "derived"; studio: number; parts?: PartId[]; configuration?: string | null; op: BodyOp }
   /**

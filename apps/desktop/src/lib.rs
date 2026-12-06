@@ -284,6 +284,8 @@ pub fn run() {
             bricks::bricks_plates,
             bricks::bricks_fit_strip,
             bricks::bricks_solve_fit,
+            bricks::bricks_open_piece,
+            bricks::bricks_return_piece,
             articulated::articulated_suggest_band,
             articulated::articulated_preview_band,
             articulated::articulated_straighten_band,

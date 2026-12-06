@@ -3313,8 +3313,22 @@ impl Ctx<'_> {
                 }
                 Ok(())
             }
+            FeatureKind::Import { format: ImportFormat::Mesh, data, op } => {
+                use std::hash::{Hash, Hasher};
+                let (vertices, triangles) = crate::feature::read_mesh_import(data)?;
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                data.hash(&mut h);
+                let mesh = ScanBodyMesh { hash: h.finish(), data: std::sync::Arc::new((vertices, triangles)), error: None };
+                let tool = scan_solid(Some(&mesh)).map_err(|_| "la malla importada no cierra como sólido".to_string())?;
+                let tags = (0..tool.face_count()).map(|i| vec![tag(f.id, format!("cara:{i}"))]).collect();
+                let tool = Tagged { shape: tool, tags };
+                self.ev.tools.insert(f.id, (tool.clone(), *op));
+                // Sigue como malla: sus booleanas, por triángulos
+                self.apply_mesh(f.id, tool, Some(mesh.data.clone()), *op)
+            }
             FeatureKind::Import { format, data, op } => {
                 let tool = match format {
+                    ImportFormat::Mesh => unreachable!("arriba"),
                     ImportFormat::Step => Shape::from_step(data),
                     ImportFormat::Brep => Shape::from_brep(data),
                     ImportFormat::Iges => Shape::from_iges(data).map(|(shape, info)| {

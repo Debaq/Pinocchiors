@@ -10,6 +10,7 @@ use crate::mcp::session::Session;
 mod assembly;
 mod assistant;
 mod basics;
+mod bricks;
 mod calibration;
 mod cad;
 mod drawing;
@@ -91,6 +92,7 @@ pub fn all() -> Vec<&'static Tool> {
     list.extend(drawing::TOOLS);
     list.extend(mesh::TOOLS);
     list.extend(print::TOOLS);
+    list.extend(bricks::TOOLS);
     list.extend(slice::TOOLS);
     list.extend(printers::TOOLS);
     list.extend(calibration::TOOLS);

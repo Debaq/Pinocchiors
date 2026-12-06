@@ -100,3 +100,31 @@ fn cad_parts_still_use_occt() {
     assert_eq!(ev.parts[0].shape.face_count(), 9);
     assert!((volume(&ev.parts[0]) - 7000.0).abs() < 1e-6);
 }
+
+/// Una malla importada (p. ej. una pieza de cáscara de Ladrillos) queda como
+/// pieza de malla dentro del documento y se diseña encima igual
+#[test]
+fn imported_mesh_is_a_mesh_part() {
+    if !occt() {
+        return;
+    }
+    let scan = sphere_scan();
+    let data = mesh_import_data(&scan.data.0, &scan.data.1);
+    let (v, t) = read_mesh_import(&data).unwrap();
+    assert_eq!((v.len(), t.len()), (scan.data.0.len(), scan.data.1.len()));
+    assert!(read_mesh_import(&data[..data.len() - 3]).is_err());
+    let mut doc = Document::default();
+    doc.add(FeatureKind::Import { format: ImportFormat::Mesh, data, op: BodyOp::New });
+    // Viaja dentro del documento
+    let doc: Document = serde_json::from_str(&serde_json::to_string(&doc).unwrap()).unwrap();
+    let ev = doc.evaluate();
+    assert!(ev.errors().is_empty(), "{:?}", ev.errors());
+    assert_eq!(ev.parts.len(), 1);
+    assert!(ev.parts[0].mesh.is_some());
+    let before = volume(&ev.parts[0]);
+    let mut doc = doc;
+    doc.add(block([0.0, 0.0, 10.0], [30.0, 30.0, 30.0], BodyOp::Cut));
+    let ev = doc.evaluate();
+    assert!(ev.errors().is_empty(), "{:?}", ev.errors());
+    assert!(ev.parts[0].mesh.is_some() && volume(&ev.parts[0]) < before - 100.0);
+}

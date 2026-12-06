@@ -55,9 +55,34 @@ export const isCompatible = (s: BrickSystem) => s.scale === "standard" || s.scal
 // ── Ajustes ──
 
 export interface BrickShape {
-  kind: "block";
+  kind: "block" | "tile" | "slope" | "slope_inverted" | "round" | "corner";
   studs: [number, number];
   plates: number;
+}
+
+/** Un ladrillo estándar puesto en la rejilla (`BrickPiece` del backend) */
+export interface BrickPiece {
+  id: number;
+  shape: BrickShape;
+  cell: V3;
+  turns: number;
+  color: Rgb | null;
+  locked: boolean;
+}
+
+/** Una pieza de la cáscara fijada a mano: sus celdas, botones y huecos tal como quedaron */
+export interface LockedShell {
+  id: number;
+  cells: V3[];
+  slivers: V3[];
+  studs: V3[];
+  sockets: V3[];
+}
+
+/** Pieza retocada: `source` es la pestaña de Diseñar donde vive su malla */
+export interface Retouched {
+  id: number;
+  source: number;
 }
 
 export interface Hollow {
@@ -84,12 +109,16 @@ export interface PaletteColor {
 
 export interface BrickJob {
   grid: { system: BrickSystem; offset: [number, number]; border_min_fill: number };
-  layout: { allowed: BrickShape[]; hollow: Hollow | null };
+  layout: { allowed: BrickShape[]; hollow: Hollow | null; locked: BrickPiece[] };
   shell: { band_plates: number; max_studs: number; min_grip: number; joint_gap: number; round_socket_extra: number; stud_margin: number };
   fit: BrickFit;
   palette: { colors: PaletteColor[] };
   overrides: { pieces: Record<string, number>; cells: [number, number, number, number][] };
   interior_color: Rgb;
+  /** Piezas de la cáscara fijadas a mano */
+  shell_locked: LockedShell[];
+  /** Piezas retocadas en Diseñar (fijadas) y su pestaña */
+  retouched: Retouched[];
 }
 
 /** Tamaños de ladrillo que se pueden usar: ancho × largo en botones */
@@ -121,13 +150,19 @@ export const BASIC_PALETTE: PaletteColor[] = [
 
 export const defaultJob = (): BrickJob => ({
   grid: { system: systemFor("standard"), offset: [0, 0], border_min_fill: 0.05 },
-  layout: { allowed: shapesFor(BRICK_SIZES), hollow: null },
+  layout: { allowed: shapesFor(BRICK_SIZES), hollow: null, locked: [] },
   shell: { band_plates: 3, max_studs: 4, min_grip: 1, joint_gap: 0.1, round_socket_extra: 0.05, stud_margin: 0.6 },
   fit: { ...FIT_FDM },
   palette: { colors: [] },
   overrides: { pieces: {}, cells: [] },
   interior_color: [160, 160, 160],
+  shell_locked: [],
+  retouched: [],
 });
+
+/** Es uno de los tamaños de la lista fija (ladrillo o placa) */
+export const isListedShape = (s: BrickShape) =>
+  s.kind === "block" && (s.plates === 1 || s.plates === 3) && BRICK_SIZES.some(([a, b]) => (a === s.studs[0] && b === s.studs[1]) || (a === s.studs[1] && b === s.studs[0]));
 
 /** Qué tamaño final debe tener el modelo (el alto en ladrillos vale tres placas cada uno) */
 export type TargetMode = "original" | "height_plates" | "height_mm" | "width_studs";
@@ -184,6 +219,8 @@ export interface PlanSummary {
   blocked: number[];
   splits: number;
   compatible: boolean;
+  /** Piezas fijadas que esta vez no se usaron: la rejilla cambió */
+  stale: number[];
   scale: number;
   colors: ColorCount[];
   notes: string[];
@@ -279,6 +316,20 @@ export const makePlates = (includeStandard: boolean) => invoke<PieceList>("brick
 export const fitStrip = (system: BrickSystem, resin: boolean, add: boolean) => invoke<StripView>("bricks_fit_strip", { system, resin, add });
 export const solveFit = (system: BrickSystem, resin: boolean, chosen: number, holeComp: number | null, target: CalTarget | null) =>
   invoke<SolvedFit>("bricks_solve_fit", { system, resin, chosen, holeComp, target });
+export interface OpenedPiece {
+  tab: number;
+  name: string;
+  interior: BrickPiece | null;
+  shell: LockedShell | null;
+}
+export interface ReturnedPiece {
+  check: { overlaps: [number, number][]; missing_studs: V3[]; blocked_sockets: V3[] };
+  warnings: string[];
+}
+/** Abre la pieza `id` en una pestaña de Diseñar (la que ya tiene, si se pasa `known` y sigue) */
+export const openPiece = (id: number, known: number | null) => invoke<OpenedPiece>("bricks_open_piece", { id, known });
+/** Revisa cómo calza la pieza retocada en la pestaña `tab` (no cambia nada) */
+export const returnPiece = (tab: number, interior: BrickPiece | null, shell: LockedShell | null) => invoke<ReturnedPiece>("bricks_return_piece", { tab, interior, shell });
 export const viewBricks = async (options: ViewOptions): Promise<MeshData> => decodeMesh(await invoke<ArrayBuffer>("bricks_view", { options }));
 
 // ── Estado de la sesión (lo comparten el panel y el visor) ──
@@ -291,6 +342,14 @@ export const [bricksSummary, setBricksSummary] = createSignal<PlanSummary | unde
 export const [bricksBuilt, setBricksBuilt] = createSignal<BuildResult | undefined>();
 /** La vista previa que se dibuja en el visor (con la pestaña de ladrillos abierta) */
 export const [bricksView, setBricksView] = createSignal<MeshData | undefined>();
+/** Piezas abiertas en Diseñar que todavía no se devuelven al modelo */
+export interface BricksEditing {
+  id: number;
+  tab: number;
+  interior: BrickPiece | null;
+  shell: LockedShell | null;
+}
+export const [bricksEditing, setBricksEditing] = createSignal<BricksEditing[]>([]);
 export const [bricksViewOpts, setBricksViewOpts] = createSignal<{ interior: boolean; shell: boolean; layer: number | null; highlight: number[] }>({ interior: true, shell: true, layer: null, highlight: [] });
 /** Resumen para el panel derecho */
 export const bricksLine = () => {
@@ -300,8 +359,9 @@ export const bricksLine = () => {
 };
 
 /** Lo que se guarda en el proyecto */
-export const bricksProject = () => ({ job: bricksJob(), target: bricksTarget() });
-export const restoreBricks = (saved: { job?: Partial<BrickJob>; target?: BrickTarget } | undefined) => {
+export const bricksProject = () => ({ job: bricksJob(), target: bricksTarget(), editing: bricksEditing() });
+export const restoreBricks = (saved: { job?: Partial<BrickJob>; target?: BrickTarget; editing?: BricksEditing[] } | undefined) => {
+  setBricksEditing(saved?.editing ?? []);
   const base = defaultJob();
   const job = saved?.job ?? {};
   const next: BrickJob = {

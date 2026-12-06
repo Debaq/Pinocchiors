@@ -14,6 +14,7 @@ import {
   FIT_RESIN,
   bestOffset,
   bricksBuilt,
+  bricksEditing,
   bricksJob,
   bricksSummary,
   bricksTarget,
@@ -24,12 +25,16 @@ import {
   fitStrip,
   gridTarget,
   isCompatible,
+  isListedShape,
   makePlates,
+  openPiece,
   partsCsv,
   partsList,
   planBricks,
+  returnPiece,
   scaleKind,
   setBricksBuilt,
+  setBricksEditing,
   setBricksJob,
   setBricksSummary,
   setBricksTarget,
@@ -43,6 +48,7 @@ import {
   type BrickGrip,
   type BrickJob,
   type BrickScaleKind,
+  type BricksEditing,
   type BricksTab,
   type PartsView,
   type PieceList,
@@ -66,6 +72,8 @@ export interface BricksPanelProps {
   calTarget?: CalTarget;
   /** La impresora elegida es de resina */
   resin: boolean;
+  /** Activa la pestaña de diseño `tab` y abre Diseñar (para retocar una pieza) */
+  openInDesign?: (tab: number) => Promise<void>;
 }
 
 const TABS: { id: BricksTab; label: string }[] = [
@@ -295,10 +303,24 @@ export const BricksPanel: Component<BricksPanelProps> = (props) => {
   );
 
   // ── Interior ──
-  const sizeOn = (size: [number, number]) => job().layout.allowed.some((p) => p.studs[0] === size[0] && p.studs[1] === size[1]);
+  const sizeOn = (size: [number, number]) => job().layout.allowed.some((p) => isListedShape(p) && p.studs[0] === size[0] && p.studs[1] === size[1]);
+  /** Tamaños propios: los de la lista de piezas disponibles que no están en la lista fija */
+  const customSizes = () => job().layout.allowed.filter((p) => !isListedShape(p));
   const toggleSize = (size: [number, number], on: boolean) => {
     const sizes = BRICK_SIZES.filter((s) => (s[0] === size[0] && s[1] === size[1] ? on : sizeOn(s)));
-    patch({ layout: { ...job().layout, allowed: shapesFor(sizes.length ? sizes : [[1, 1]]) } });
+    patch({ layout: { ...job().layout, allowed: [...shapesFor(sizes.length ? sizes : [[1, 1]]), ...customSizes()] } });
+  };
+  const [custom, setCustom] = createSignal<[number, number, number]>([3, 3, 1]);
+  const addCustom = () => {
+    const [a, b, h] = custom();
+    const exists = job().layout.allowed.some((p) => p.kind === "block" && p.plates === h && ((p.studs[0] === a && p.studs[1] === b) || (p.studs[0] === b && p.studs[1] === a)));
+    if (exists) return props.onStatus(t("Ese tamaño ya está en la lista"));
+    patch({ layout: { ...job().layout, allowed: [...job().layout.allowed, { kind: "block", studs: [a, b], plates: h }] } });
+  };
+  const removeCustom = (i: number) => {
+    const list = customSizes();
+    const gone = list[i];
+    patch({ layout: { ...job().layout, allowed: job().layout.allowed.filter((p) => p !== gone) } });
   };
   const hollow = () => job().layout.hollow;
   const setHollow = (h: Partial<NonNullable<ReturnType<typeof hollow>>> | null) =>
@@ -312,6 +334,27 @@ export const BricksPanel: Component<BricksPanelProps> = (props) => {
           </For>
         </div>
         <Note>{t("Cada tamaño se usa como ladrillo y como placa. La placa de 1×1 siempre está.")}</Note>
+      </Section>
+      <Section title={t("Tamaños propios")}>
+        <div class="grid grid-cols-3 gap-1">
+          <NumberInput label={t("Ancho")} suffix={t("botones")} value={custom()[0]} min={1} max={16} step={1} onChange={(v) => setCustom([Math.min(16, Math.max(1, Math.round(v))), custom()[1], custom()[2]])} />
+          <NumberInput label={t("Largo")} suffix={t("botones")} value={custom()[1]} min={1} max={16} step={1} onChange={(v) => setCustom([custom()[0], Math.min(16, Math.max(1, Math.round(v))), custom()[2]])} />
+          <NumberInput label={t("Alto")} suffix={t("placas")} value={custom()[2]} min={1} max={3} step={1} onChange={(v) => setCustom([custom()[0], custom()[1], Math.min(3, Math.max(1, Math.round(v)))])} />
+        </div>
+        <Button size="sm" fullWidth variant="default" icon={<Icons.Plus size={12} />} onClick={addCustom}>
+          {t("Agregar tamaño")}
+        </Button>
+        <For each={customSizes()}>
+          {(p, i) => (
+            <div class="flex items-center gap-2 text-[11px] text-text">
+              <span class="flex-1">{t("{a} × {b} botones, {h} placas", { a: p.studs[0], b: p.studs[1], h: p.plates })}</span>
+              <button type="button" class="px-1 text-text-dim hover:text-red" title={t("Quitar el tamaño")} aria-label={t("Quitar el tamaño")} onClick={() => removeCustom(i())}>
+                <Icons.X size={12} />
+              </button>
+            </div>
+          )}
+        </For>
+        <Note>{t("Bloques de la medida que quieras (hasta 3 placas de alto) para armar el interior, además de los de la lista.")}</Note>
       </Section>
       <Section title={t("Hueco")}>
         <Checkbox small label={t("Dejar el interior hueco")} checked={!!hollow()} onChange={(v) => setHollow(v ? {} : null)} hint={t("Deja solo una pared de botones más columnas y vigas: ahorra muchas piezas en modelos grandes")} />
@@ -648,6 +691,124 @@ export const BricksPanel: Component<BricksPanelProps> = (props) => {
       setBusy(undefined);
     }
   };
+  // ── Retocar en Diseñar (L9) ──
+  const [pieceId, setPieceId] = createSignal(1);
+  const [returnNotes, setReturnNotes] = createSignal<{ id: number; warnings: string[] } | undefined>();
+  const fixedIds = () => [...(job().layout.locked ?? []).map((p) => p.id), ...job().shell_locked.map((p) => p.id)].sort((a, b) => a - b);
+  const retouchedTab = (id: number) => job().retouched.find((r) => r.id === id)?.source;
+  const retouch = (id: number) =>
+    guard(async () => {
+      const known = bricksEditing().find((e) => e.id === id)?.tab ?? retouchedTab(id) ?? null;
+      const r = await openPiece(id, known);
+      const entry: BricksEditing = { id, tab: r.tab, interior: r.interior, shell: r.shell };
+      setBricksEditing([...bricksEditing().filter((e) => e.id !== id), entry]);
+      setView({ highlight: [id] });
+      props.onStatus(t("Pieza {n} abierta en Diseñar: retócala y vuelve a «Devolver al modelo»", { n: id }));
+      await props.openInDesign?.(r.tab);
+    });
+  const giveBack = (e: BricksEditing) =>
+    guard(async () => {
+      const r = await returnPiece(e.tab, e.interior, e.shell);
+      const j = job();
+      const locked = (j.layout.locked ?? []).filter((p) => p.id !== e.id);
+      const shellLocked = j.shell_locked.filter((p) => p.id !== e.id);
+      if (e.interior) locked.push({ ...e.interior, locked: true });
+      if (e.shell) shellLocked.push(e.shell);
+      patch({
+        layout: { ...j.layout, locked },
+        shell_locked: shellLocked,
+        retouched: [...j.retouched.filter((x) => x.id !== e.id), { id: e.id, source: e.tab }],
+      });
+      setBricksEditing(bricksEditing().filter((x) => x.id !== e.id));
+      setReturnNotes({ id: e.id, warnings: r.warnings });
+      props.onStatus(r.warnings.length ? t("Pieza {n} fijada, con avisos de calce", { n: e.id }) : t("Pieza {n} fijada: calza con sus vecinas", { n: e.id }));
+    });
+  const dropEditing = (id: number) => setBricksEditing(bricksEditing().filter((e) => e.id !== id));
+  const release = async (id: number) => {
+    const ok = await props.confirm({
+      title: t("Soltar la pieza"),
+      message: t("La pieza {n} vuelve a armarse sola con los ajustes del modelo. Lo retocado deja de usarse (su pestaña de Diseñar queda).", { n: id }),
+      confirmLabel: t("Soltar"),
+      danger: true,
+    });
+    if (!ok) return;
+    const j = job();
+    patch({
+      layout: { ...j.layout, locked: (j.layout.locked ?? []).filter((p) => p.id !== id) },
+      shell_locked: j.shell_locked.filter((p) => p.id !== id),
+      retouched: j.retouched.filter((x) => x.id !== id),
+    });
+    if (returnNotes()?.id === id) setReturnNotes(undefined);
+    props.onStatus(t("Pieza {n} suelta: se arma sola", { n: id }));
+  };
+  const retouchSection = () => (
+    <Section title={t("Retocar piezas")}>
+      <Note>{t("Abre una pieza en Diseñar para cambiarle la forma. Al devolverla queda fijada: no se rehace aunque cambies los ajustes.")}</Note>
+      <div class="flex items-end gap-1">
+        <div class="flex-1">
+          <NumberInput label={t("Pieza número")} value={pieceId()} min={1} step={1} onChange={(v) => setPieceId(Math.max(1, Math.round(v)))} />
+        </div>
+        <Button size="sm" variant="ghost" disabled={!summary()} onClick={() => setView({ highlight: [pieceId()] })}>
+          {t("Resaltar")}
+        </Button>
+      </div>
+      <Button size="sm" fullWidth variant="default" icon={<Icons.CubeFocus size={14} />} disabled={!summary() || busy() !== undefined} onClick={() => void retouch(pieceId())}>
+        {t("Retocar en Diseñar")}
+      </Button>
+      <Note>{t("El número sale en la lista de piezas (tócala para elegir) y en los pasos de armado. Un ladrillo estándar llega con sus medidas; una pieza de la cáscara, como malla para diseñar encima.")}</Note>
+      <Show when={bricksEditing().length > 0}>
+        <p class="text-[11px] text-text-muted">{t("En Diseñar")}</p>
+        <For each={bricksEditing()}>
+          {(e) => (
+            <div class="flex items-center gap-1 text-[11px] text-text">
+              <span class="flex-1 truncate">{t("Pieza {n}", { n: e.id })}</span>
+              <Button size="sm" variant="ghost" disabled={busy() !== undefined} onClick={() => void props.openInDesign?.(e.tab)}>
+                {t("Abrir")}
+              </Button>
+              <Button size="sm" variant="primary" disabled={busy() !== undefined} onClick={() => void giveBack(e)}>
+                {t("Devolver al modelo")}
+              </Button>
+              <button type="button" class="px-1 text-text-dim hover:text-red" title={t("Dejar de retocar (no se fija)")} aria-label={t("Dejar de retocar (no se fija)")} onClick={() => dropEditing(e.id)}>
+                <Icons.X size={12} />
+              </button>
+            </div>
+          )}
+        </For>
+      </Show>
+      <Show when={returnNotes()}>
+        {(r) => (
+          <Show when={r().warnings.length > 0} fallback={<Note tone="ok">{t("La pieza {n} calza con sus vecinas.", { n: r().id })}</Note>}>
+            <Note tone="warn">{t("Pieza {n}:", { n: r().id })}</Note>
+            <For each={r().warnings}>{(w) => <Note tone="warn">{tBackend(w)}</Note>}</For>
+          </Show>
+        )}
+      </Show>
+      <Show when={fixedIds().length > 0}>
+        <p class="text-[11px] text-text-muted">{t("Fijadas")}</p>
+        <For each={fixedIds()}>
+          {(id) => (
+            <div class="flex items-center gap-1 text-[11px] text-text">
+              <span class="flex-1 truncate">
+                {t("Pieza {n}", { n: id })}
+                <Show when={retouchedTab(id) !== undefined}>
+                  <span class="text-text-dim"> · {t("retocada")}</span>
+                </Show>
+                <Show when={summary()?.stale.includes(id)}>
+                  <span class="text-orange"> · {t("ya no calza con la rejilla")}</span>
+                </Show>
+              </span>
+              <Button size="sm" variant="ghost" disabled={!summary() || busy() !== undefined} onClick={() => void retouch(id)}>
+                {t("Retocar")}
+              </Button>
+              <Button size="sm" variant="ghost" disabled={busy() !== undefined} onClick={() => void release(id)}>
+                {t("Soltar")}
+              </Button>
+            </div>
+          )}
+        </For>
+      </Show>
+    </Section>
+  );
   const outputTab = () => (
     <div class="space-y-4">
       <Section title={t("Lista de piezas")}>
@@ -666,11 +827,19 @@ export const BricksPanel: Component<BricksPanelProps> = (props) => {
               <div class="max-h-48 overflow-y-auto space-y-0.5 pr-1">
                 <For each={p().lines}>
                   {(l) => (
-                    <div class="flex items-center gap-2 text-[11px] text-text">
+                    <button
+                      type="button"
+                      class="flex w-full items-center gap-2 rounded px-0.5 text-left text-[11px] text-text hover:bg-surface/50"
+                      title={t("Piezas {list}", { list: l.ids.join(", ") })}
+                      onClick={() => {
+                        if (l.ids.length) setPieceId(l.ids[0]);
+                        setView({ highlight: l.ids });
+                      }}
+                    >
                       <span class="h-3 w-3 shrink-0 rounded-sm border border-border" style={{ background: l.color ? rgbHex(l.color) : "transparent" }} />
                       <span class="flex-1 truncate">{l.label}</span>
                       <span class="font-mono text-text-dim">{l.count}</span>
-                    </div>
+                    </button>
                   )}
                 </For>
               </div>
@@ -678,6 +847,7 @@ export const BricksPanel: Component<BricksPanelProps> = (props) => {
           )}
         </Show>
       </Section>
+      {retouchSection()}
       <Section title={t("Pasos de armado")}>
         <NumberInput label={t("Piezas por paso")} value={perStep()} min={1} max={40} step={1} onChange={(v) => setPerStep(Math.max(1, Math.round(v)))} />
         <div class="flex gap-1">

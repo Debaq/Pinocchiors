@@ -127,7 +127,7 @@ import {
 } from "../../lib/cad";
 import type { BrokenLink, CadUi, Hit3d } from "../../lib/cadUi";
 import { TOOL3D } from "../design/Sketch3dBars";
-import { itemLabel, libraryCatalog, libraryName } from "../../lib/library";
+import { BRICK_PLATES, brickVariant, itemLabel, libraryCatalog, libraryName, parseBrickVariant } from "../../lib/library";
 import type { DesignActions } from "../../lib/designActions";
 import { regionContains } from "../../lib/CadViewer";
 import { flipSketchY, insertClip, rotateSketch, rotation, scaling, selectionCenter, translation } from "../../lib/sketchTransform";
@@ -7522,7 +7522,25 @@ const LibraryFields: Component<{
         <>
           <p class="text-xs text-text">{itemLabel(it())}</p>
           <p class="text-[11px] text-text-dim leading-snug">{tBackend(it().description)}</p>
-          <Show when={it().variants.length > 1}>
+          <Show when={it().category === "bricks"}>
+            {(() => {
+              // Ladrillos: ancho × largo en botones y alto en placas (la variante «AxLxP»)
+              const b = () => parseBrickVariant(props.shape.variant || it().variants[0]?.id, BRICK_PLATES[it().id] ?? 3);
+              const put = (n: Partial<ReturnType<typeof b>>) => {
+                const x = { ...b(), ...n };
+                set((s) => (s.variant = brickVariant(x.w, x.l, x.plates, x.double)));
+              };
+              const fixed = () => it().id === "brick_round" || it().id === "brick_corner";
+              return (
+                <div class="grid grid-cols-3 gap-1">
+                  <NumberInput label={tl("Ancho")} suffix={tl("botones")} min={1} max={32} step={1} value={b().w} disabled={fixed()} onChange={(v) => put({ w: Math.min(32, Math.max(1, Math.round(v))) })} />
+                  <NumberInput label={tl("Largo")} suffix={tl("botones")} min={1} max={32} step={1} value={b().l} disabled={fixed()} onChange={(v) => put({ l: Math.min(32, Math.max(1, Math.round(v))) })} />
+                  <NumberInput label={tl("Alto")} suffix={tl("placas")} min={1} max={36} step={1} value={b().plates} onChange={(v) => put({ plates: Math.min(36, Math.max(1, Math.round(v))) })} />
+                </div>
+              );
+            })()}
+          </Show>
+          <Show when={it().category !== "bricks" && it().variants.length > 1}>
             <Row label={tl("Medida")}>
               <Select
                 options={it().variants.map((v) => ({ value: v.id, label: tBackend(v.label) }))}
@@ -7542,7 +7560,7 @@ const LibraryFields: Component<{
           <Show when={it().mounts && role() !== "holes"}>
             {props.field(tl("Alto de los postes"), "kind.shape.lift", props.shape.lift ?? 0, (x, v) => x.type === "primitive" && x.shape.type === "library" && (x.shape.lift = v), "mm")}
           </Show>
-          <Show when={role() === "part"}>
+          <Show when={role() === "part" && it().category !== "bricks"}>
             <p class="text-[11px] text-text-dim">{tl("Se compra: no se fabrica ni se manda a imprimir. Sirve de referencia para diseñar a su alrededor.")}</p>
             <div class="flex flex-wrap gap-1.5">
               <Show when={it().holes}>

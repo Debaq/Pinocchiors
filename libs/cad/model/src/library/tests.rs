@@ -106,3 +106,54 @@ fn dump_catalog() {
     let path = std::env::var("CATALOG_JSON").unwrap();
     std::fs::write(path, serde_json::to_string_pretty(&catalog()).unwrap()).unwrap();
 }
+
+/// Los ladrillos salen con las mismas medidas que las mallas para imprimir de Ladrillos
+#[test]
+fn bricks_match_the_print_meshes() {
+    use pinocchio_print3d::{BrickFit, BrickSystem, brick_mesh};
+    let cases = [
+        ("brick_block", "2x4"),
+        ("brick_plate", "1x2"),
+        ("brick_tile", "2x2"),
+        ("brick_slope", "2x2"),
+        ("brick_slope_inverted", "3x1"),
+        ("brick_round", "1x1"),
+        ("brick_corner", "2x2"),
+        ("brick_block", "1x3-d"),
+        ("brick_block", "2x2x6"),
+    ];
+    for (item, variant) in cases {
+        let p = LibraryPart::new(item, variant);
+        let (shape, system, fit) = bricks::brick_spec(&p).unwrap();
+        let solid = build(Frame::WORLD, &p).unwrap_or_else(|e| panic!("{item} {variant}: {e}"));
+        assert!(solid.is_valid(), "{item} {variant}: forma inválida");
+        let exact = solid.mass().unwrap().volume;
+        let mesh = brick_mesh(&system, &shape, &fit).unwrap().volume();
+        // Los círculos de la malla son polígonos de 48 lados: unas décimas de diferencia
+        assert!((exact - mesh).abs() / mesh < 0.01, "{item} {variant}: sólido {exact} y malla {mesh}");
+        // Centrado en la base, botones hacia +Z
+        let (min, max) = solid.bounds().unwrap();
+        let (w, l) = (system.pitch * shape.studs[0] as f64, system.pitch * shape.studs[1] as f64);
+        assert!(min[2].abs() < 1e-6, "{item} {variant}: base en {}", min[2]);
+        assert!(min[0] >= -w / 2.0 - 1e-6 && max[0] <= w / 2.0 + 1e-6 && min[1] >= -l / 2.0 - 1e-6 && max[1] <= l / 2.0 + 1e-6, "{item} {variant}: {min:?} {max:?}");
+        let top = system.height(shape.plates) + if item == "brick_tile" { 0.0 } else { system.stud_height };
+        assert!((max[2] - top).abs() < 1e-6, "{item} {variant}: alto {}", max[2]);
+        let _ = BrickSystem::standard();
+        let _ = BrickFit::fdm();
+    }
+    // El encaje propio manda: otra holgura cambia el sólido
+    let mut p = LibraryPart::new("brick_block", "2x2");
+    let base = build(Frame::WORLD, &p).unwrap().mass().unwrap().volume;
+    let mut fit = BrickFit::fdm();
+    fit.stud_clearance = 0.3;
+    p.brick = Some(bricks::BrickSetup { system: BrickSystem::standard(), fit });
+    let loose = build(Frame::WORLD, &p).unwrap().mass().unwrap().volume;
+    assert!(base - loose > 0.3, "{base} vs {loose}");
+    // Nombres y que no se compran
+    assert_eq!(describe(&LibraryPart::new("brick_block", "2x4")), "Ladrillo · 2 × 4");
+    assert_eq!(describe(&LibraryPart::new("brick_plate", "1x2-d")), "Placa de ladrillo · 1 × 2 · doble");
+    assert_eq!(describe(&LibraryPart::new("brick_block", "2x2x6")), "Ladrillo · 2 × 2 · 6 placas");
+    assert!(!is_purchased(&LibraryPart::new("brick_block", "2x4")));
+    assert!(build(Frame::WORLD, &LibraryPart::new("brick_round", "2x2")).is_err());
+    assert!(build(Frame::WORLD, &LibraryPart::new("brick_block", "dos")).is_err());
+}

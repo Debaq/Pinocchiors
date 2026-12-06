@@ -133,6 +133,9 @@ pub struct LayoutConfig {
     pub locked: Vec<BrickPiece>,
     /// Los ids nuevos empiezan aquí (las fijadas conservan el suyo y no se repiten)
     pub first_id: u32,
+    /// Números que no se usan para piezas nuevas (los de las piezas fijadas de la cáscara)
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub reserved: Vec<u32>,
     /// Semilla del azar de los desempates y rehechos
     pub seed: u64,
     /// Tope de intentos de reparación
@@ -141,7 +144,7 @@ pub struct LayoutConfig {
 
 impl Default for LayoutConfig {
     fn default() -> Self {
-        Self { allowed: default_allowed_shapes(), hollow: None, locked: Vec::new(), first_id: 1, seed: 0, max_repairs: 300 }
+        Self { allowed: default_allowed_shapes(), hollow: None, locked: Vec::new(), first_id: 1, reserved: Vec::new(), seed: 0, max_repairs: 300 }
     }
 }
 
@@ -982,7 +985,7 @@ pub fn layout_interior(grid: &BrickGrid, cfg: &LayoutConfig) -> Result<(Vec<Bric
     // piezas de salida, de abajo hacia arriba
     let mut order: Vec<(i32, i32, i32, u32)> = ctx.pieces.iter().enumerate().filter_map(|(s, p)| p.map(|p| (p.p[1], p.p[2], p.p[0], s as u32))).collect();
     order.sort_unstable();
-    let locked_ids: HashSet<u32> = cfg.locked.iter().map(|p| p.id).collect();
+    let locked_ids: HashSet<u32> = cfg.locked.iter().map(|p| p.id).chain(cfg.reserved.iter().copied()).collect();
     let mut next = cfg.first_id;
     let mut id_of = vec![0u32; ctx.pieces.len()];
     let mut pieces = Vec::with_capacity(order.len());

@@ -7002,6 +7002,11 @@ export const App: Component = () => {
     resin: isResinId(printPrep().slicer?.printer),
     onStatus: setStatusMessage,
     onOpenTab: openPrintEditor,
+    // Retocar una pieza: su pestaña de diseño queda activa y se pasa a Diseñar
+    openInDesign: async (tab) => {
+      await cad.changeTabs("cad_tab_activate", { id: tab });
+      pipeline.setActiveStep("design");
+    },
     // Las piezas nuevas reemplazan a las de Fabricar, como al aplicar articulaciones
     applyPieces: (description, label, task) =>
       undoable(async (done) => {

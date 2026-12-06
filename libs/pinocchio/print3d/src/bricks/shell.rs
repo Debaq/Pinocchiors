@@ -27,6 +27,17 @@
 //!
 //! - Con colores ([`plan_shell_colored`]) ninguna pieza junta dos colores.
 //!
+//! ## Piezas fijadas
+//!
+//! Una pieza retocada a mano queda fijada ([`LockedShell`]): en cada replanteo
+//! ([`plan_shell_locked`]) sus celdas se reservan tal cual, con su número, y el
+//! resto se reparte alrededor. Sus botones y huecos son los que tenía al
+//! fijarla. No se junta con otras ni se parte en capas (si no se puede poner
+//! bajando, queda en `blocked`). Si la rejilla cambió y sus celdas ya no son de
+//! borde, se ignora en ese reparto y se informa en `stale`. Su malla la guarda
+//! quien llama y la pasa a [`build_shell_with`]; [`check_retouched`] revisa que
+//! siga calzando con sus vecinas.
+//!
 //! Lo que esta versión no hace: cortar siguiendo las aristas del modelo, ni encajes laterales para piezas que quedan sin botones (se
 //! informan como sueltas, para pegar).
 
@@ -112,6 +123,39 @@ pub struct ShellDraft {
     pub cells: Vec<CellPos>,
     /// Celdas casi vacías pegadas a las suyas: se lleva el poco modelo que haya ahí
     pub slivers: Vec<CellPos>,
+    /// Fijada a mano: salió tal cual de un [`LockedShell`]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
+}
+
+/// Una pieza de la cáscara fijada a mano (p. ej. retocada en Diseñar): se
+/// respeta tal cual en cada replanteo, con su número. Su malla no va aquí: la
+/// guarda quien llama y la pasa a [`build_shell_with`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LockedShell {
+    /// Número de la pieza: no cambia entre replanteos y ninguna pieza nueva lo usa
+    pub id: u32,
+    /// Celdas de borde que cubre
+    pub cells: Vec<CellPos>,
+    /// Celdas casi vacías que se lleva
+    #[serde(default)]
+    pub slivers: Vec<CellPos>,
+    /// Celdas donde lleva botón hacia la pieza de arriba (la celda de arriba)
+    #[serde(default)]
+    pub studs: Vec<CellPos>,
+    /// Celdas donde lleva hueco para el botón de la pieza de abajo
+    #[serde(default)]
+    pub sockets: Vec<CellPos>,
+}
+
+impl LockedShell {
+    /// La pieza `id` del reparto tal como está ahora, con sus botones y huecos
+    pub fn from_plan(plan: &ShellPlan, id: u32) -> Option<Self> {
+        let d = plan.pieces.iter().find(|p| p.id == id)?;
+        let studs = plan.links.iter().filter(|l| l.lower == id).map(|l| l.cell).collect();
+        let sockets = plan.links.iter().filter(|l| l.upper == id).map(|l| l.cell).collect();
+        Some(Self { id, cells: d.cells.clone(), slivers: d.slivers.clone(), studs, sockets })
+    }
 }
 
 /// El reparto de la cáscara en piezas
@@ -127,6 +171,10 @@ pub struct ShellPlan {
     pub blocked: Vec<u32>,
     /// Piezas que hubo que partir en capas para poder armar
     pub splits: usize,
+    /// Piezas fijadas que no se usaron porque sus celdas ya no son de borde (la
+    /// rejilla cambió) o pisan a otra: esta vez se repartieron solas
+    #[serde(default)]
+    pub stale: Vec<u32>,
 }
 
 /// Resumen de la cáscara ya construida
@@ -273,6 +321,15 @@ enum Who {
 struct Draft {
     cells: Vec<CellPos>,
     slivers: Vec<CellPos>,
+    /// Lugar en la lista de fijadas, si lo es
+    locked: Option<usize>,
+}
+
+/// Botones y huecos de una pieza fijada
+struct Fixed {
+    id: u32,
+    studs: HashSet<CellPos>,
+    sockets: HashSet<CellPos>,
 }
 
 struct Planner<'a> {
@@ -280,6 +337,7 @@ struct Planner<'a> {
     cfg: ShellConfig,
     owner: HashMap<CellPos, Who>,
     drafts: Vec<Draft>,
+    fixed: Vec<Fixed>,
     stud_ok: &'a dyn Fn(CellPos) -> bool,
     tag: &'a dyn Fn(CellPos) -> i32,
     stud_cache: HashMap<CellPos, bool>,
@@ -304,6 +362,17 @@ impl Planner<'_> {
         let (Some(&a), Some(&b)) = (self.owner.get(&lower), self.owner.get(&upper)) else { return false };
         if a == b || self.grid.get(upper) == CellState::Outside || self.grid.get(lower) == CellState::Outside {
             return false;
+        }
+        // Una fijada trae los botones y huecos que tenía: no cambian
+        let fixed = |w: Who| match w {
+            Who::Shell(i) => self.drafts[i].locked,
+            Who::Brick(_) => None,
+        };
+        match (fixed(a), fixed(b)) {
+            (Some(k), Some(j)) => return self.fixed[k].studs.contains(&upper) && self.fixed[j].sockets.contains(&upper),
+            (Some(k), None) => return self.fixed[k].studs.contains(&upper),
+            (None, Some(j)) => return self.fixed[j].sockets.contains(&upper),
+            (None, None) => {}
         }
         match (a, b) {
             (Who::Brick(_), Who::Brick(_)) => false,
@@ -357,7 +426,7 @@ impl Planner<'_> {
         for &c in cells.iter().chain(&slivers) {
             self.owner.insert(c, Who::Shell(i));
         }
-        self.drafts.push(Draft { cells, slivers });
+        self.drafts.push(Draft { cells, slivers, locked: None });
         i
     }
 
@@ -367,7 +436,7 @@ impl Planner<'_> {
         for _ in 0..4 {
             let mut changed = false;
             for i in 0..self.drafts.len() {
-                if self.drafts[i].cells.is_empty() || (self.drafts[i].cells.len() >= 2 && self.grip(i) >= self.cfg.min_grip) {
+                if self.drafts[i].cells.is_empty() || self.drafts[i].locked.is_some() || (self.drafts[i].cells.len() >= 2 && self.grip(i) >= self.cfg.min_grip) {
                     continue;
                 }
                 let band = self.band(self.drafts[i].cells[0][1]);
@@ -377,7 +446,7 @@ impl Planner<'_> {
                     for d in AROUND {
                         let n = add(c, d);
                         if let Some(&Who::Shell(j)) = self.owner.get(&n) {
-                            if j != i && self.band(n[1]) == band && self.grid.get(n) == CellState::Border && (self.tag)(n) == tag {
+                            if j != i && self.drafts[j].locked.is_none() && self.band(n[1]) == band && self.grid.get(n) == CellState::Border && (self.tag)(n) == tag {
                                 *touching.entry(j).or_default() += 1;
                             }
                         }
@@ -457,7 +526,8 @@ impl Planner<'_> {
         let mut splits = 0;
         loop {
             let stuck: Vec<usize> = self.stuck(bricks).into_iter().filter_map(|w| if let Who::Shell(i) = w { Some(i) } else { None }).collect();
-            let tall: Vec<usize> = stuck.iter().copied().filter(|&i| self.drafts[i].cells.iter().any(|c| c[1] != self.drafts[i].cells[0][1])).collect();
+            // Las fijadas no se parten: si no entran, quedan como trabadas
+            let tall: Vec<usize> = stuck.iter().copied().filter(|&i| self.drafts[i].locked.is_none() && self.drafts[i].cells.iter().any(|c| c[1] != self.drafts[i].cells[0][1])).collect();
             if tall.is_empty() {
                 return (splits, stuck);
             }
@@ -477,17 +547,45 @@ impl Planner<'_> {
     }
 }
 
-fn group(grid: &BrickGrid, interior: &[BrickPiece], cfg: &ShellConfig, stud_ok: &dyn Fn(CellPos) -> bool, has_model: &dyn Fn(CellPos) -> bool, tag: &dyn Fn(CellPos) -> i32) -> Result<ShellPlan> {
+#[allow(clippy::too_many_arguments)]
+fn group(
+    grid: &BrickGrid,
+    interior: &[BrickPiece],
+    cfg: &ShellConfig,
+    locked: &[LockedShell],
+    stud_ok: &dyn Fn(CellPos) -> bool,
+    has_model: &dyn Fn(CellPos) -> bool,
+    tag: &dyn Fn(CellPos) -> i32,
+) -> Result<ShellPlan> {
     if cfg.band_plates == 0 || cfg.max_studs == 0 {
         return Err(Print3dError::InvalidConfig("la franja y el lado máximo de la cáscara van desde 1".into()));
     }
-    let mut p = Planner { grid, cfg: *cfg, owner: HashMap::new(), drafts: Vec::new(), stud_ok, tag, stud_cache: HashMap::new() };
+    let mut p = Planner { grid, cfg: *cfg, owner: HashMap::new(), drafts: Vec::new(), fixed: Vec::new(), stud_ok, tag, stud_cache: HashMap::new() };
     for (i, piece) in interior.iter().enumerate() {
         for c in piece.cells() {
             p.owner.insert(c, Who::Brick(i));
         }
     }
-    let border: Vec<CellPos> = grid.cells_in(CellState::Border).collect();
+    // Las fijadas primero, tal cual; las que ya no calzan con la rejilla se reparten solas
+    let mut stale = Vec::new();
+    let interior_ids: HashSet<u32> = interior.iter().map(|b| b.id).collect();
+    for lk in locked {
+        let mut seen = HashSet::new();
+        let fits = !lk.cells.is_empty()
+            && !interior_ids.contains(&lk.id)
+            && !p.fixed.iter().any(|f| f.id == lk.id)
+            && lk.cells.iter().all(|&c| grid.get(c) == CellState::Border)
+            && lk.slivers.iter().all(|&c| grid.get(c) == CellState::Outside)
+            && lk.cells.iter().chain(&lk.slivers).all(|c| !p.owner.contains_key(c) && seen.insert(*c));
+        if !fits {
+            stale.push(lk.id);
+            continue;
+        }
+        let i = p.push(lk.cells.clone(), lk.slivers.clone());
+        p.drafts[i].locked = Some(p.fixed.len());
+        p.fixed.push(Fixed { id: lk.id, studs: lk.studs.iter().copied().collect(), sockets: lk.sockets.iter().copied().collect() });
+    }
+    let border: Vec<CellPos> = grid.cells_in(CellState::Border).filter(|c| !p.owner.contains_key(c)).collect();
     let groups = Planner::components(&border, |c| p.tile(c));
     for g in groups {
         p.push(g, Vec::new());
@@ -499,7 +597,7 @@ fn group(grid: &BrickGrid, interior: &[BrickPiece], cfg: &ShellConfig, stud_ok: 
     near.dedup();
     for c in near {
         let host = AROUND.iter().find_map(|&d| match p.owner.get(&add(c, d)) {
-            Some(&Who::Shell(i)) if grid.get(add(c, d)) == CellState::Border => Some(i),
+            Some(&Who::Shell(i)) if grid.get(add(c, d)) == CellState::Border && p.drafts[i].locked.is_none() => Some(i),
             _ => None,
         });
         if let Some(i) = host.filter(|_| has_model(c)) {
@@ -519,7 +617,24 @@ fn group(grid: &BrickGrid, interior: &[BrickPiece], cfg: &ShellConfig, stud_ok: 
         let c = p.drafts[i].cells[0];
         [c[1], c[2], c[0]]
     });
-    let ids: HashMap<usize, u32> = order.iter().enumerate().map(|(n, &i)| (i, cfg.first_id + n as u32)).collect();
+    // Las fijadas conservan su número; las demás toman los libres desde `first_id`
+    // (ni el de una fijada que esta vez no se usó: su malla retocada podría caerle a otra pieza)
+    let taken: HashSet<u32> = locked.iter().map(|l| l.id).collect();
+    let mut next = cfg.first_id;
+    let mut ids: HashMap<usize, u32> = HashMap::new();
+    for &i in &order {
+        let id = match p.drafts[i].locked {
+            Some(k) => p.fixed[k].id,
+            None => {
+                while taken.contains(&next) || interior_ids.contains(&next) {
+                    next += 1;
+                }
+                next += 1;
+                next - 1
+            }
+        };
+        ids.insert(i, id);
+    }
     let name = |w: Who| match w {
         Who::Brick(i) => interior[i].id,
         Who::Shell(i) => ids[&i],
@@ -542,8 +657,8 @@ fn group(grid: &BrickGrid, interior: &[BrickPiece], cfg: &ShellConfig, stud_ok: 
     links.dedup();
     let mut blocked: Vec<u32> = stuck.iter().map(|i| ids[i]).collect();
     blocked.sort_unstable();
-    let pieces = order.iter().map(|&i| ShellDraft { id: ids[&i], cells: p.drafts[i].cells.clone(), slivers: p.drafts[i].slivers.clone() }).collect();
-    Ok(ShellPlan { pieces, links, loose, blocked, splits })
+    let pieces = order.iter().map(|&i| ShellDraft { id: ids[&i], cells: p.drafts[i].cells.clone(), slivers: p.drafts[i].slivers.clone(), locked: p.drafts[i].locked.is_some() }).collect();
+    Ok(ShellPlan { pieces, links, loose, blocked, splits, stale })
 }
 
 /// Reparte las celdas de borde en piezas. Es rápido: sirve para la vista previa.
@@ -556,6 +671,13 @@ pub fn plan_shell(mesh: &Mesh, grid: &BrickGrid, interior: &[BrickPiece], cfg: &
 /// `colors` trae el color de cada celda de borde (de [`crate::cell_colors`]) y
 /// ninguna pieza junta celdas de dos colores.
 pub fn plan_shell_colored(mesh: &Mesh, grid: &BrickGrid, interior: &[BrickPiece], cfg: &ShellConfig, colors: &HashMap<CellPos, usize>) -> Result<ShellPlan> {
+    plan_shell_locked(mesh, grid, interior, cfg, colors, &[])
+}
+
+/// Igual que [`plan_shell_colored`], respetando las piezas fijadas a mano:
+/// sus celdas no entran al reparto, conservan su número y sus encajes. Las que
+/// ya no calzan con la rejilla se informan en [`ShellPlan::stale`].
+pub fn plan_shell_locked(mesh: &Mesh, grid: &BrickGrid, interior: &[BrickPiece], cfg: &ShellConfig, colors: &HashMap<CellPos, usize>, locked: &[LockedShell]) -> Result<ShellPlan> {
     let solid = Solid::new(mesh, grid.system.pitch)?;
     let size = grid.system.cell_size();
     let has_model = |c: CellPos| {
@@ -565,7 +687,7 @@ pub fn plan_shell_colored(mesh: &Mesh, grid: &BrickGrid, interior: &[BrickPiece]
             solid.inside([m.x() + size[0] * f[0], m.y() + size[1] * f[1], m.z() + size[2] * f[2]])
         })
     };
-    group(grid, interior, cfg, &|c| stud_fits(&solid, grid, c, cfg.stud_margin), &has_model, &|c| colors.get(&c).map_or(-1, |&i| i as i32))
+    group(grid, interior, cfg, locked, &|c| stud_fits(&solid, grid, c, cfg.stud_margin), &has_model, &|c| colors.get(&c).map_or(-1, |&i| i as i32))
 }
 
 /// Orden para armar todo el modelo: de abajo hacia arriba, cada pieza después
@@ -658,6 +780,24 @@ fn cyl_y(cx: Real, cz: Real, r: Real, y0: Real, y1: Real) -> Manifold {
 /// Da forma a las piezas del reparto: recorta el modelo y pone botones y huecos.
 /// Es la parte lenta (una booleana por pieza).
 pub fn build_shell(mesh: &Mesh, grid: &BrickGrid, interior: &[BrickPiece], plan: &ShellPlan, fit: &BrickFit, cfg: &ShellConfig) -> Result<(Vec<ShellPiece>, ShellReport)> {
+    build_shell_with(mesh, grid, interior, plan, fit, cfg, &HashMap::new(), None)
+}
+
+/// Igual que [`build_shell`], pero las piezas de `given` (número → malla en su
+/// lugar del modelo, mm) usan esa malla en vez de rehacerse: son las retocadas
+/// a mano. Con `only` se construyen solo esas piezas (el resto del reparto
+/// cuenta igual para juntas y encajes).
+#[allow(clippy::too_many_arguments)]
+pub fn build_shell_with(
+    mesh: &Mesh,
+    grid: &BrickGrid,
+    interior: &[BrickPiece],
+    plan: &ShellPlan,
+    fit: &BrickFit,
+    cfg: &ShellConfig,
+    given: &HashMap<u32, Mesh>,
+    only: Option<&[u32]>,
+) -> Result<(Vec<ShellPiece>, ShellReport)> {
     let system: &BrickSystem = &grid.system;
     let size = system.cell_size();
     let model = to_manifold(mesh)?;
@@ -687,6 +827,14 @@ pub fn build_shell(mesh: &Mesh, grid: &BrickGrid, interior: &[BrickPiece], plan:
     let mut out = Vec::with_capacity(plan.pieces.len());
     let mut report = ShellReport { studs: plan.links.len(), loose: plan.loose.clone(), blocked: plan.blocked.clone(), ..Default::default() };
     for piece in &plan.pieces {
+        if only.is_some_and(|o| !o.contains(&piece.id)) {
+            continue;
+        }
+        if let Some(m) = given.get(&piece.id) {
+            report.volume += m.volume().abs();
+            out.push(ShellPiece { id: piece.id, cells: piece.cells.clone(), mesh: m.clone(), color: None, locked: true });
+            continue;
+        }
         // El modelo recortado a la franja de la pieza (se reutiliza entre piezas)
         let b = piece.cells[0][1].div_euclid(band);
         if !slabs.contains_key(&b) {
@@ -742,10 +890,74 @@ pub fn build_shell(mesh: &Mesh, grid: &BrickGrid, interior: &[BrickPiece], plan:
         report.volume += parts.iter().map(|p| p.0).sum::<Real>();
         let solids: Vec<Manifold> = parts.into_iter().map(|p| p.1).collect();
         let mesh = from_manifold(&if solids.len() == 1 { solids.into_iter().next().unwrap() } else { Manifold::compose(&solids) });
-        out.push(ShellPiece { id: piece.id, cells: piece.cells.clone(), mesh, color: None, locked: false });
+        out.push(ShellPiece { id: piece.id, cells: piece.cells.clone(), mesh, color: None, locked: piece.locked });
     }
     report.pieces = out.len();
     Ok((out, report))
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// PIEZAS RETOCADAS
+// ═══════════════════════════════════════════════════════════════════════════
+
+/// Cómo calza una pieza retocada a mano con lo que tiene alrededor
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RetouchCheck {
+    /// Vecinas que pisa y cuánto (mm³)
+    pub overlaps: Vec<(u32, Real)>,
+    /// Celdas donde tenía que llevar botón (la celda de arriba, donde entra) y ya no lo tiene entero
+    pub missing_studs: Vec<CellPos>,
+    /// Celdas donde tenía que dejar lugar al botón de la pieza de abajo y quedó tapado
+    pub blocked_sockets: Vec<CellPos>,
+}
+
+impl RetouchCheck {
+    /// Calza: no pisa a nadie y conserva sus botones y huecos
+    pub fn is_ok(&self) -> bool {
+        self.overlaps.is_empty() && self.missing_studs.is_empty() && self.blocked_sockets.is_empty()
+    }
+}
+
+/// Revisa una pieza retocada a mano (`mesh`, en su lugar del modelo, mm): que no
+/// pise a sus vecinas (`neighbors`: número y malla en su lugar) y que conserve
+/// los botones (`studs`: celda de arriba donde entra cada uno) y los huecos
+/// (`sockets`: celda propia donde entra el botón de abajo) que necesitan las
+/// piezas de al lado. Solo informa; no corrige nada.
+pub fn check_retouched(grid: &BrickGrid, mesh: &Mesh, neighbors: &[(u32, Mesh)], studs: &[CellPos], sockets: &[CellPos], fit: &BrickFit) -> Result<RetouchCheck> {
+    let s = &grid.system;
+    let piece = to_manifold(mesh)?;
+    let mut out = RetouchCheck::default();
+    // Lo que se tolera por diferencias de teselado entre la pieza y sus vecinas
+    let tol = 0.05 * s.factor().powi(3);
+    for (id, m) in neighbors {
+        let Ok(other) = to_manifold(m) else { continue };
+        let v = piece.intersection(&other).volume().abs();
+        if v > tol {
+            out.overlaps.push((*id, v));
+        }
+    }
+    // Un cilindro algo más chico que el botón, sin las puntas: lo que el botón llena sí o sí
+    let probe = |c: CellPos, r: Real| {
+        let p = grid.cell_center(c);
+        let y = grid.cell_min(c).y();
+        cyl_y(p.x(), p.z(), r, y + 0.15 * s.stud_height, y + 0.85 * s.stud_height)
+    };
+    for &c in studs {
+        let core = probe(c, 0.8 * fit.stud_diameter(s) * 0.5);
+        let full = core.volume().abs();
+        if piece.intersection(&core).volume().abs() < 0.8 * full {
+            out.missing_studs.push(c);
+        }
+    }
+    for &c in sockets {
+        let core = probe(c, 0.8 * s.stud_diameter * 0.5);
+        let full = core.volume().abs();
+        if piece.intersection(&core).volume().abs() > 0.1 * full {
+            out.blocked_sockets.push(c);
+        }
+    }
+    out.overlaps.sort_by_key(|o| o.0);
+    Ok(out)
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -885,12 +1097,119 @@ mod tests {
         grid.set([1, 1, 0], CellState::Inside);
         let interior = plates(&grid);
         let cfg = ShellConfig { first_id: 10, ..Default::default() };
-        let plan = group(&grid, &interior, &cfg, &|_| true, &|_| false, &|_| 0).unwrap();
+        let plan = group(&grid, &interior, &cfg, &[], &|_| true, &|_| false, &|_| 0).unwrap();
         assert!(plan.splits >= 1);
         assert!(plan.blocked.is_empty());
         assert!(plan.pieces.len() >= 3);
         let order = assembly_order(&interior, &plan);
         assert_eq!(order.len(), 1 + plan.pieces.len());
+    }
+
+    /// La pieza más grande que entra bajando y lleva botones (`studs`) o huecos
+    fn pick(plan: &ShellPlan, studs: bool) -> u32 {
+        plan.pieces
+            .iter()
+            .filter(|p| !plan.blocked.contains(&p.id) && plan.links.iter().any(|l| if studs { l.lower == p.id } else { l.upper == p.id }))
+            .max_by_key(|p| (p.cells.len(), std::cmp::Reverse(p.id)))
+            .map(|p| p.id)
+            .expect("una pieza con encajes")
+    }
+
+    #[test]
+    fn locked_piece_survives_a_new_plan() {
+        let mesh = sphere([0.0, 20.0, 0.0], 20.0);
+        let (grid, interior, cfg) = ready(&mesh);
+        let plan = plan_shell(&mesh, &grid, &interior, &cfg).unwrap();
+        let id = pick(&plan, true);
+        let lk = LockedShell::from_plan(&plan, id).unwrap();
+        assert!(!lk.studs.is_empty());
+        // Otro tamaño de pieza: el resto se reparte distinto, la fijada queda igual
+        let other = ShellConfig { max_studs: 3, band_plates: 2, ..cfg };
+        let again = plan_shell_locked(&mesh, &grid, &interior, &other, &HashMap::new(), std::slice::from_ref(&lk)).unwrap();
+        assert!(again.stale.is_empty());
+        let kept = again.pieces.iter().find(|p| p.id == id).expect("la fijada sigue");
+        assert!(kept.locked && kept.cells == lk.cells && kept.slivers == lk.slivers);
+        assert_eq!(again.pieces.iter().filter(|p| p.id == id).count(), 1);
+        assert_eq!(again.pieces.iter().filter(|p| p.locked).count(), 1);
+        // Toda celda de borde en una sola pieza y sin números repetidos
+        let mut seen = HashSet::new();
+        for p in &again.pieces {
+            for c in &p.cells {
+                assert!(seen.insert(*c), "celda repetida {c:?}");
+            }
+        }
+        assert_eq!(seen.len(), grid.count(CellState::Border));
+        let ids: HashSet<u32> = again.pieces.iter().map(|p| p.id).chain(interior.iter().map(|p| p.id)).collect();
+        assert_eq!(ids.len(), again.pieces.len() + interior.len());
+        // Sus encajes son los que tenía
+        for l in again.links.iter().filter(|l| l.lower == id) {
+            assert!(lk.studs.contains(&l.cell));
+        }
+        for l in again.links.iter().filter(|l| l.upper == id) {
+            assert!(lk.sockets.contains(&l.cell));
+        }
+        let order = assembly_order(&interior, &again);
+        assert_eq!(order.len(), interior.len() + again.pieces.len());
+    }
+
+    #[test]
+    fn locked_piece_off_the_grid_is_reported() {
+        let mesh = sphere([0.0, 20.0, 0.0], 20.0);
+        let (grid, interior, cfg) = ready(&mesh);
+        let plan = plan_shell(&mesh, &grid, &interior, &cfg).unwrap();
+        let mut lk = LockedShell::from_plan(&plan, pick(&plan, false)).unwrap();
+        lk.id = 9000;
+        // Una celda que es del interior: ya no es de borde
+        lk.cells.push(interior[0].cell);
+        let again = plan_shell_locked(&mesh, &grid, &interior, &cfg, &HashMap::new(), &[lk]).unwrap();
+        assert_eq!(again.stale, vec![9000]);
+        assert!(again.pieces.iter().all(|p| p.id != 9000 && !p.locked));
+        assert_eq!(again.pieces.iter().map(|p| p.cells.len()).sum::<usize>(), grid.count(CellState::Border));
+    }
+
+    #[test]
+    fn retouched_mesh_is_used_and_checked() {
+        let mesh = cuboid([0.0, 0.0, 0.0], [48.0, 19.2, 48.0]);
+        let (grid, interior, cfg) = ready(&mesh);
+        let plan = plan_shell(&mesh, &grid, &interior, &cfg).unwrap();
+        let fit = BrickFit::fdm();
+        let (pieces, _) = build_shell(&mesh, &grid, &interior, &plan, &fit, &cfg).unwrap();
+        for studs in [true, false] {
+            let id = pick(&plan, studs);
+            let mine = pieces.iter().find(|p| p.id == id).unwrap().mesh.clone();
+            // Solo esa pieza, con una malla dada: sale tal cual y fijada
+            let given: HashMap<u32, Mesh> = [(id, mine.clone())].into();
+            let (one, report) = build_shell_with(&mesh, &grid, &interior, &plan, &fit, &cfg, &given, Some(&[id])).unwrap();
+            assert_eq!(one.len(), 1);
+            assert!(one[0].locked && one[0].id == id);
+            assert!((report.volume - mine.volume()).abs() < 1e-6);
+            // Vecinas: las piezas de la cáscara que tocan sus celdas
+            let cells: HashSet<CellPos> = plan.pieces.iter().find(|p| p.id == id).unwrap().cells.iter().copied().collect();
+            let near: Vec<(u32, Mesh)> = pieces
+                .iter()
+                .filter(|p| p.id != id && p.cells.iter().any(|c| AROUND.iter().any(|&d| cells.contains(&add(*c, d)))))
+                .map(|p| (p.id, p.mesh.clone()))
+                .collect();
+            assert!(!near.is_empty());
+            let lk = LockedShell::from_plan(&plan, id).unwrap();
+            let ok = check_retouched(&grid, &mine, &near, &lk.studs, &lk.sockets, &fit).unwrap();
+            assert!(ok.is_ok(), "{ok:?}");
+            let piece = to_manifold(&mine).unwrap();
+            let bb = piece.bounding_box();
+            let (lo, hi) = ([bb.min.x, bb.min.y, bb.min.z], [bb.max.x, bb.max.y, bb.max.z]);
+            if studs {
+                // Se le recortan los botones
+                let top = lk.studs.iter().map(|c| grid.cell_min(*c).y()).fold(Real::MAX, Real::min);
+                let cut = from_manifold(&piece.intersection(&boxed([lo[0] - 1.0, lo[1] - 1.0, lo[2] - 1.0], [hi[0] + 1.0, top, hi[2] + 1.0])));
+                let bald = check_retouched(&grid, &cut, &near, &lk.studs, &lk.sockets, &fit).unwrap();
+                assert_eq!(bald.missing_studs.len(), lk.studs.len());
+            } else {
+                // Le crece un bloque que se mete en las vecinas y tapa sus huecos
+                let grown = from_manifold(&piece.union(&boxed([lo[0] - 8.0, lo[1], lo[2] - 8.0], [hi[0] + 8.0, hi[1], hi[2] + 8.0])));
+                let bad = check_retouched(&grid, &grown, &near, &lk.studs, &lk.sockets, &fit).unwrap();
+                assert!(!bad.overlaps.is_empty() && bad.blocked_sockets.len() == lk.sockets.len(), "{bad:?}");
+            }
+        }
     }
 
     #[test]

@@ -3653,6 +3653,38 @@ pub(crate) fn part_print_mesh(state: &AppState, part: cad_model::PartId, studio:
     Ok(crate::print_prep::to_print_space(&mesh, k))
 }
 
+/// Malla de lo que se fabrica de una pestaña de diseño (todas sus piezas juntas), soldada, con Y
+/// arriba y en milímetros: para devolver a Ladrillos una pieza retocada en Diseñar
+pub(crate) fn tab_mesh_y_up(state: &AppState, studio: TabId) -> Result<pinocchio_mesh::Mesh, String> {
+    require_occt()?;
+    let mut scene = tab_parts_scene(state, Some(studio), "Pieza", None)?;
+    weld_scene(&mut scene);
+    let k = scene.meters_per_unit * 1000.0;
+    let mut mesh = crate::commands::scene_to_pinocchio_mesh(&scene)?;
+    for v in &mut mesh.vertices {
+        v.position *= k;
+    }
+    Ok(mesh)
+}
+
+/// Pestaña de diseño nueva con `document`, sin cambiar la que se está viendo (la
+/// interfaz la activa después): para abrir en Diseñar algo que viene de otra área
+pub(crate) fn add_design_tab(state: &AppState, name: &str, document: Document) -> Result<TabId, String> {
+    let mut tabs = state.cad_tabs.lock().unwrap();
+    let active = tabs.active;
+    let id = tabs.add_design(Some(name.to_string()));
+    if tabs.tabs.len() > 1 {
+        tabs.active = active;
+    }
+    *tabs.design_mut(id).ok_or("No se pudo crear la pestaña de diseño")? = document;
+    Ok(id)
+}
+
+/// La pestaña de diseño `id` sigue estando
+pub(crate) fn design_tab_exists(state: &AppState, id: TabId) -> bool {
+    state.cad_tabs.lock().unwrap().design(id).is_some()
+}
+
 /// La pieza está oculta en el diseño (el ojo del Outliner): no se exporta ni se fabrica
 fn part_hidden(doc: &Document, part: cad_model::PartId) -> bool {
     doc.parts.iter().any(|q| q.part == part && q.hidden)
@@ -5370,6 +5402,16 @@ pub mod bridge {
                 ok(crate::articulated::articulated_apply_impl(state, &arg::<Vec<crate::articulated::JointInput>>(args, "joints")?, arg(args, "clearance")?, arg(args, "minWall")?, in_place)?)
             }
             "articulated_rig" => ok(crate::articulated::articulated_rig_impl(state)?),
+            "bricks_fit_scale" => ok(crate::bricks::bricks_fit_scale_impl(state, arg(args, "system")?, arg(args, "target")?)?),
+            "bricks_best_offset" => ok(crate::bricks::bricks_best_offset_impl(state, arg(args, "system")?, arg(args, "scale")?)?),
+            "bricks_plan" => ok(crate::bricks::bricks_plan_impl(state, arg(args, "job")?, arg(args, "scale")?)?),
+            "bricks_build" => ok(crate::bricks::bricks_build_impl(state)?),
+            "bricks_plates" => ok(crate::bricks::bricks_plates_impl(state, arg(args, "includeStandard")?)?),
+            "bricks_parts" => ok(crate::bricks::bricks_parts_impl(state)?),
+            "bricks_parts_csv" => ok(crate::bricks::bricks_parts_csv_impl(state, arg(args, "path")?)?),
+            "bricks_steps" => ok(crate::bricks::bricks_steps_impl(state, arg(args, "maxPieces")?)?),
+            "bricks_fit_strip" => ok(crate::bricks::bricks_fit_strip_impl(state, arg(args, "system")?, arg(args, "resin")?, arg(args, "add")?)?),
+            "bricks_solve_fit" => ok(crate::bricks::bricks_solve_fit_impl(state, arg(args, "system")?, arg(args, "resin")?, arg(args, "chosen")?, arg(args, "holeComp")?, arg(args, "target")?)?),
             "articulated_suggest" => ok(crate::articulated::articulated_suggest_impl(state)?),
             "articulated_bend_all" => ok(crate::articulated::articulated_bend_all_impl(state)?),
             "articulated_pose_check" => ok(crate::articulated::articulated_pose_check_impl(state, &arg::<Vec<crate::articulated::PoseTurn>>(args, "pose")?)?),

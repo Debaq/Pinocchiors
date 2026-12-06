@@ -1010,6 +1010,60 @@ pub enum ImportFormat {
     Brep,
     /// Las caras sueltas se cosen al leer (ver `Shape::from_iges`).
     Iges,
+    /// Malla cerrada (ver [`mesh_import_data`]): queda como pieza de malla, con
+    /// booleanas por triángulos (como el escaneo en «Detalle completo»).
+    Mesh,
+}
+
+/// Los datos de un `Import` de malla: vértices en `f32` y triángulos en `u32`,
+/// en little endian (cantidad de vértices, vértices, cantidad de triángulos, triángulos).
+pub fn mesh_import_data(vertices: &[P3], triangles: &[[u32; 3]]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(8 + vertices.len() * 12 + triangles.len() * 12);
+    out.extend((vertices.len() as u32).to_le_bytes());
+    for v in vertices {
+        for c in v {
+            out.extend((*c as f32).to_le_bytes());
+        }
+    }
+    out.extend((triangles.len() as u32).to_le_bytes());
+    for t in triangles {
+        for i in t {
+            out.extend(i.to_le_bytes());
+        }
+    }
+    out
+}
+
+/// Lee los datos de [`mesh_import_data`]
+pub fn read_mesh_import(data: &[u8]) -> Result<(Vec<P3>, Vec<[u32; 3]>), String> {
+    let bad = || "la malla importada está dañada".to_string();
+    let word = |at: usize| data.get(at..at + 4).map(|b| [b[0], b[1], b[2], b[3]]).ok_or_else(bad);
+    let nv = u32::from_le_bytes(word(0)?) as usize;
+    let mut at = 4;
+    let mut vertices = Vec::with_capacity(nv.min(data.len() / 12));
+    for _ in 0..nv {
+        let mut p = [0.0; 3];
+        for c in &mut p {
+            *c = f32::from_le_bytes(word(at)?) as f64;
+            at += 4;
+        }
+        vertices.push(p);
+    }
+    let nt = u32::from_le_bytes(word(at)?) as usize;
+    at += 4;
+    let mut triangles = Vec::with_capacity(nt.min(data.len() / 12));
+    for _ in 0..nt {
+        let mut t = [0u32; 3];
+        for i in &mut t {
+            *i = u32::from_le_bytes(word(at)?);
+            if *i as usize >= nv {
+                return Err(bad());
+            }
+            at += 4;
+        }
+        triangles.push(t);
+    }
+    Ok((vertices, triangles))
 }
 
 /// Piezas traídas de otra pestaña de diseño (como *Derived* de Onshape): se

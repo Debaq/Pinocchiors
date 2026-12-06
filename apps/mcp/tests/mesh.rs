@@ -529,3 +529,34 @@ fn articulate_a_leg_and_export_plates() {
     let (text, data) = ok(&s, "print_plates", json!({ "path": plate, "spacing": 2 }));
     assert_eq!(data["files"].as_array().map(Vec::len), Some(1), "{text}");
 }
+
+#[test]
+fn bricks_from_a_block() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = server();
+    // Bloque de 48 × 48 × 38,4 mm: 6 × 6 botones y 12 placas de alto
+    let path = boxes_stl(dir.path(), "bloque.stl", &[([0, 0, 0], [24, 24, 12])], 2.0);
+    ok(&s, "mesh_import", json!({ "path": path }));
+
+    // Antes de repartir no hay nada que crear
+    let (text, _, err) = call(&s, "print_bricks_build", json!({}));
+    assert!(err, "{text}");
+
+    let (text, _) = ok(&s, "print_bricks_plan", json!({ "size": "standard" }));
+    assert!(text.to_lowercase().contains("shell"), "{text}");
+    let (text, data) = ok(&s, "print_bricks_build", json!({}));
+    assert!(data["piece_count"].as_u64().is_some_and(|n| n > 4), "{text}");
+
+    let (text, data) = ok(&s, "print_bricks_parts", json!({ "csv": true }));
+    assert!(data.to_string().contains("tipo,pieza,color,cantidad,numeros") || text.contains("tipo,pieza,color,cantidad,numeros"), "{text}");
+    let (text, _) = ok(&s, "print_bricks_steps", json!({ "max_pieces": 4 }));
+    assert!(text.contains("steps"), "{text}");
+    let (text, data) = ok(&s, "print_bricks_plates", json!({ "shell_only": true }));
+    assert!(data["piece_count"].as_u64().is_some_and(|n| n > 0), "{text}");
+
+    // La tira de prueba y qué posición calzó
+    let (text, _) = ok(&s, "print_bricks_fit_strip", json!({ "table_only": true }));
+    assert!(text.contains("0.2"), "{text}");
+    let (text, _) = ok(&s, "print_bricks_fit_save", json!({ "position": 4 }));
+    assert!(text.contains("0.05"), "{text}");
+}

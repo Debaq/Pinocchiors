@@ -652,8 +652,9 @@ mod tests {
         }
         for k in KEYS {
             let used = STEPS.iter().any(|s| s.keys.contains(&k.key));
-            // Las contracciones por eje las da el bloque, pero no son un paso aparte
-            assert!(used || k.key.starts_with("shrink_"), "{} no está en ningún paso", k.key);
+            // Las contracciones por eje las da el bloque, pero no son un paso aparte;
+            // el encaje de ladrillos se mide con su propia tira, solo si se usan ladrillos
+            assert!(used || k.key.starts_with("shrink_") || k.key.starts_with("brick_"), "{} no está en ningún paso", k.key);
         }
     }
 }

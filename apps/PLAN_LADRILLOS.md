@@ -226,3 +226,45 @@ L5 (la parte más difícil) → L7 → L8 → L6 → L9 → L10 → L11.
   `plan_bricks` (rápido, vista previa) y `build_bricks` (forma de la cáscara).
   Prueba de punta a punta con una esfera de dos colores. 57 pruebas pasan en total.
 - Commit `0cdd9e6`: todo lo anterior menos `layout.rs` y `pipeline.rs`.
+- 2026-12-05: L9 hecho en código (sin commitear, sin probar en la app):
+  - Biblioteca: pestaña «Ladrillos» (`libs/cad/model/src/library/bricks.rs`): ladrillo, placa,
+    baldosa, pendiente, pendiente invertida, redondo y esquina como sólidos exactos, con las
+    mismas medidas y tolerancias que `brick_mesh` (prueba: volumen igual a la malla ±1 %).
+    Variante «AxLxP» (+ «-d» doble); `LibraryPart.brick` lleva sistema y encaje propios. Los
+    ladrillos no son comprados: se fabrican.
+  - Cáscara fijada: `LockedShell` (celdas, astillas, botones y huecos al fijarla) en
+    `BrickJob.shell_locked`; `plan_shell_locked` la reserva con su número y sus encajes, no la
+    junta ni la parte; si la rejilla cambió va a `stale` (aviso, no error). Las fijadas del
+    interior que ya no caben, igual (`BrickPlanned.stale`). Ningún número de fijada pasa a
+    otra pieza (`LayoutConfig.reserved`). `build_shell_with` / `build_bricks_with` usan la
+    malla retocada; `check_retouched` revisa que no pise a las vecinas y conserve botones y huecos.
+  - Diseñar: la malla retocada vive en una pestaña de diseño del proyecto; `BrickJob.retouched`
+    guarda su número. `ImportFormat::Mesh` (malla dentro del documento, pieza de malla con
+    booleanas por triángulos) para las piezas de cáscara. Comandos `bricks_open_piece` y
+    `bricks_return_piece`; panel Salida → «Retocar piezas» (Retocar en Diseñar, Devolver al
+    modelo, Soltar con confirmación) e Interior → «Tamaños propios».
+  - Falta: probar en la app; diseñar una pieza propia con la rejilla de botones como guía
+    (forma libre para el interior: fuera de alcance por ahora).
+- 2026-12-05: L10 hecho (sin commitear): herramientas `print_bricks_*` en
+  `apps/desktop/src/mcp/tools/bricks.rs`, tema `bricks` en la guía, comandos
+  `bricks_*_impl` anotados en la tabla interna de `cad.rs`. Prueba de punta a
+  punta `bricks_from_a_block` en `apps/mcp/tests/mesh.rs`.
+- 2026-12-05: el color de la superficie (vértices × material × textura) ya llega al
+  reparto (`surface_colors` en `apps/desktop/src/bricks.rs`).
+- Comprobado al cierre: `tsc --noEmit`, `cargo check -p pinocchio-app`, 61 pruebas
+  de ladrillos, 26 del conector y la de punta a punta.
+
+## Pendiente
+
+- L11: probar en la app y en la impresora (tira de prueba, modelo chico, mezcla
+  con ladrillos comprados).
+- Ajuste «Encajes» por impresora + material desde el panel (el backend guarda
+  `brick_stud_clearance`; falta pasar la impresora activa al panel).
+- Piezas con color en Fabricar y placas separadas por color (la librería ya lo
+  hace en `print_plates`; la app usa las piezas de Fabricar, sin color).
+- Pintar a mano desde el panel; resumen en el panel derecho; vista explotada y
+  tocar una pieza en el visor; guardar el reparto en el proyecto.
+- Tira de prueba con el hueco redondo de la cáscara; número grabado en cada pieza.
+- Cáscara: cortes que sigan las aristas, encaje lateral para las piezas sueltas.
+- Interior hueco: vigas y propuesta de refuerzos.
+- Herramientas del conector para retocar piezas (L9).
