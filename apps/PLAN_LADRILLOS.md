@@ -356,6 +356,11 @@ L5 (la parte más difícil) → L7 → L8 → L6 → L9 → L10 → L11.
   (`blocks_quality`), color de PLY corregido (se leía como lineal), colores que
   sobreviven a reparar la malla, piezas con su color real en las vistas. Elefante a 33
   botones: 1170 piezas, calidad OK, gris con colmillos blancos.
+- 2026-12-06 (B2, primera parte, en código): pendientes en los escalones
+  (`plan_slopes`, `BlocksConfig.slopes`): donde la superficie sube un ladrillo, la pieza
+  de la orilla es una pendiente 2×1 o 2×2. Entran como piezas ya puestas; si alguna
+  debilita el armado se dejan fuera por tandas. Elefante a 33 botones: 35 pendientes,
+  calidad OK. Falta de B2: pendientes invertidas (panza), curvas y esquinas.
 
 ## Pendiente
 

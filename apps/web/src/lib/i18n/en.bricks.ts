@@ -318,4 +318,7 @@ export const en_bricks: Record<string, string> = {
   "{n} celdas de partes finas se engrosaron a una pieza para no perderlas": "{n} cells of thin parts were thickened to a piece so they are not lost",
   "A este tamaño el armado se aleja de la forma del modelo: conviene hacerlo más grande.": "At this size the build drifts from the model's shape: make it bigger.",
   "Más de un tercio de las piezas son placas 1×1: conviene un tamaño mayor o menos colores.": "More than a third of the pieces are 1×1 plates: use a bigger size or fewer colors.",
+  "Pendientes en los escalones": "Slopes on the steps",
+  "Cambia el ladrillo de la orilla de cada escalón por una pendiente: las curvas se ven más suaves. Solo donde no debilita el armado.": "Swaps the brick at the edge of each step for a slope: curves look smoother. Only where it does not weaken the build.",
+  "{n} pendientes en los escalones": "{n} slopes on the steps",
 };

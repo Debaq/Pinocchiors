@@ -319,6 +319,7 @@ export const BricksPanel: Component<BricksPanelProps> = (props) => {
         <Show when={blocksMode()}>
           <NumberInput label={t("Relleno del borde")} suffix="%" value={Math.round(job().blocks.min_fill * 100)} min={20} max={80} step={5} onChange={(v) => patch({ blocks: { ...job().blocks, min_fill: Math.min(0.8, Math.max(0.2, v / 100)) } })} />
           <Note>{t("Cuánto debe ocupar el modelo una celda del borde para que lleve pieza. Más bajo = modelo más gordo; más alto = más flaco.")}</Note>
+          <Checkbox small label={t("Pendientes en los escalones")} checked={job().blocks.slopes} onChange={(v) => patch({ blocks: { ...job().blocks, slopes: v } })} hint={t("Cambia el ladrillo de la orilla de cada escalón por una pendiente: las curvas se ven más suaves. Solo donde no debilita el armado.")} />
         </Show>
       </Section>
       <Show when={blocksMode() && summary()?.quality}>
@@ -326,6 +327,9 @@ export const BricksPanel: Component<BricksPanelProps> = (props) => {
           <Section title={t("Calidad del armado")}>
             <Note tone={q().ok ? "ok" : "warn"}>{q().ok ? t("Listo para armar: todo trabado, estable y sin agarres débiles") : t("Todavía no está para entregar: revisa los avisos")}</Note>
             <p class="text-[11px] text-text">{t("{n} piezas de catálogo", { n: q().pieces })}</p>
+            <Show when={(summary()?.blocks?.slopes ?? 0) > 0}>
+              <p class="text-[11px] text-text-muted">{t("{n} pendientes en los escalones", { n: summary()?.blocks?.slopes ?? 0 })}</p>
+            </Show>
             <p class="text-[11px] text-text-muted">{t("Placas 1×1: {p} % de las piezas", { p: Math.round(q().tiny_share * 100) })}</p>
             <p class="text-[11px] text-text-muted">{t("Volumen del armado: {p} % del modelo", { p: Math.round(q().volume_ratio * 100) })}</p>
             <Show when={q().loose_groups > 0}>

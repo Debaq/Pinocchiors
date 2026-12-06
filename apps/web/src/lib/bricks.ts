@@ -128,7 +128,7 @@ export interface BlocksQuality {
 
 export interface BrickJob {
   mode: BrickMode;
-  blocks: { min_fill: number; thin_fill: number; min_group: number };
+  blocks: { min_fill: number; thin_fill: number; min_group: number; slopes: boolean };
   grid: { system: BrickSystem; offset: [number, number]; border_min_fill: number };
   layout: { allowed: BrickShape[]; hollow: Hollow | null; locked: BrickPiece[]; apply_reinforcements?: boolean };
   shell: { band_plates: number; max_studs: number; min_grip: number; joint_gap: number; round_socket_extra: number; stud_margin: number };
@@ -171,7 +171,7 @@ export const BASIC_PALETTE: PaletteColor[] = [
 
 export const defaultJob = (): BrickJob => ({
   mode: "blocks",
-  blocks: { min_fill: 0.5, thin_fill: 0.18, min_group: 6 },
+  blocks: { min_fill: 0.5, thin_fill: 0.18, min_group: 6, slopes: true },
   grid: { system: systemFor("standard"), offset: [0, 0], border_min_fill: 0.05 },
   layout: { allowed: shapesFor(BRICK_SIZES), hollow: null, locked: [] },
   shell: { band_plates: 3, max_studs: 4, min_grip: 1, joint_gap: 0.1, round_socket_extra: 0.05, stud_margin: 0.6 },
@@ -251,7 +251,7 @@ export interface PlanSummary {
   notes: string[];
   mode?: BrickMode;
   quality?: BlocksQuality | null;
-  blocks?: { filled: number; thin_kept: number; crumbs: number };
+  blocks?: { filled: number; thin_kept: number; crumbs: number; slopes?: number; slope_spots?: number };
 }
 
 export interface ShellReport {

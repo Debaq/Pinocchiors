@@ -16,7 +16,7 @@ use pinocchio_math::Real;
 use pinocchio_mesh::Mesh;
 use serde::{Deserialize, Serialize};
 
-use super::blocks::{BlocksConfig, BlocksReport, block_colors, block_grid};
+use super::blocks::{BlocksConfig, BlocksReport, block_colors, block_grid, plan_slopes};
 use super::colors::{BrickPalette, ColorOverrides, PieceColor, SurfaceColors, apply_colors_with, cell_colors_with, color_shell_with};
 use super::layout::{LayoutConfig, LayoutReport, layout_interior};
 use super::shell::{LockedShell, ShellConfig, ShellPlan, ShellReport, assembly_order, build_shell_with, plan_shell_locked, prepare_grid};
@@ -172,7 +172,7 @@ pub fn plan_bricks(mesh: &Mesh, surface: Option<&SurfaceColors>, job: &BrickJob)
 fn plan_blocks(mesh: &Mesh, surface: Option<&SurfaceColors>, job: &BrickJob) -> Result<BrickPlanned> {
     // rejilla con todo el borde, para medir llenado y color antes de decidir
     let (border, fills) = voxelize_fill(mesh, &GridConfig { border_min_fill: 0.0, ..job.grid })?;
-    let (grid, blocks) = block_grid(&border, &fills, &job.blocks);
+    let (grid, mut blocks) = block_grid(&border, &fills, &job.blocks);
     let cell_colors = match surface {
         Some(s) if !job.palette.colors.is_empty() => block_colors(&grid, &cell_colors_with(&border, s, &job.palette, &job.overrides)),
         _ => HashMap::new(),
@@ -181,7 +181,53 @@ fn plan_blocks(mesh: &Mesh, surface: Option<&SurfaceColors>, job: &BrickJob) -> 
     let mut layout_cfg = LayoutConfig { locked, ..job.layout.clone() };
     layout_cfg.reserved.extend(stale.iter().copied());
     layout_cfg.zones = cell_colors.iter().map(|(&c, &i)| (c, i as u16 + 1)).collect();
-    let (mut interior, layout) = layout_interior(&grid, &layout_cfg)?;
+    // Pendientes en los escalones: van como piezas ya puestas y el reparto llena el resto.
+    // Si con ellas el armado queda peor trabado, se hace sin ellas
+    let slopes = if job.blocks.slopes {
+        let taken: HashSet<CellPos> = layout_cfg.locked.iter().flat_map(|p| p.cells().collect::<Vec<_>>()).collect();
+        plan_slopes(&grid, &layout_cfg.zones, &taken)
+    } else {
+        Vec::new()
+    };
+    blocks.slope_spots = slopes.len();
+    let (mut interior, mut layout): (Vec<BrickPiece>, _) = layout_interior(&grid, &layout_cfg)?;
+    if !slopes.is_empty() {
+        const TEMP: u32 = u32::MAX - 1_000_000;
+        let base = (layout.loose_groups, layout.weak.len());
+        let attempt = |set: &[BrickPiece]| {
+            let mut cfg = layout_cfg.clone();
+            cfg.locked.extend(set.iter().enumerate().map(|(k, p)| BrickPiece { id: TEMP + k as u32, ..p.clone() }));
+            layout_interior(&grid, &cfg).ok().filter(|(_, r)| r.loose_groups <= base.0 && r.weak.len() <= base.1)
+        };
+        // todas juntas; si no, por tandas, quedándose con las que no debilitan el armado
+        let mut kept: Vec<BrickPiece> = Vec::new();
+        let mut best = attempt(&slopes);
+        if best.is_some() {
+            kept = slopes.clone();
+        } else {
+            for chunk in slopes.chunks(slopes.len().div_ceil(6).max(1)) {
+                let mut trial = kept.clone();
+                trial.extend_from_slice(chunk);
+                if let Some(r) = attempt(&trial) {
+                    best = Some(r);
+                    kept = trial;
+                }
+            }
+        }
+        if let Some((mut pieces, report)) = best {
+            let mut next = pieces.iter().filter(|p| p.id < TEMP).map(|p| p.id).max().unwrap_or(0);
+            for p in pieces.iter_mut().filter(|p| p.id >= TEMP) {
+                next += 1;
+                while layout_cfg.reserved.contains(&next) {
+                    next += 1;
+                }
+                p.id = next;
+            }
+            blocks.slopes = kept.len();
+            interior = pieces;
+            layout = report;
+        }
+    }
     if !job.palette.colors.is_empty() {
         let rgb = |i: usize| job.palette.colors.get(i).map(|c| c.rgb);
         for p in &mut interior {

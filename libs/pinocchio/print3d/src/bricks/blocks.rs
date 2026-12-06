@@ -23,7 +23,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use pinocchio_math::Real;
 use serde::{Deserialize, Serialize};
 
-use super::types::{BrickGrid, CellPos, CellState};
+use super::types::{BrickGrid, BrickKind, BrickPiece, BrickShape, CellPos, CellState};
 
 /// Cómo se decide qué celdas se llenan en el modo «de bloques»
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -35,11 +35,13 @@ pub struct BlocksConfig {
     pub thin_fill: Real,
     /// Grupos sueltos de menos celdas que esto se quitan
     pub min_group: usize,
+    /// Pone pendientes en los escalones para que las curvas no se vean como escalera
+    pub slopes: bool,
 }
 
 impl Default for BlocksConfig {
     fn default() -> Self {
-        Self { min_fill: 0.5, thin_fill: 0.18, min_group: 6 }
+        Self { min_fill: 0.5, thin_fill: 0.18, min_group: 6, slopes: true }
     }
 }
 
@@ -50,6 +52,12 @@ pub struct BlocksReport {
     pub filled: usize,
     /// Celdas de partes finas que se conservaron
     pub thin_kept: usize,
+    /// Pendientes puestas en los escalones
+    #[serde(default)]
+    pub slopes: usize,
+    /// Escalones donde cabía una pendiente
+    #[serde(default)]
+    pub slope_spots: usize,
     /// Celdas quitadas por ser migas
     pub crumbs: usize,
 }
@@ -187,6 +195,51 @@ pub fn exposed_cells(grid: &BrickGrid) -> Vec<CellPos> {
     grid.cells_in(CellState::Inside).filter(|&c| SIDES.iter().any(|&d| grid.get(add(c, d)) != CellState::Inside)).collect()
 }
 
+/// Pendientes para los escalones de la rejilla: donde la superficie sube un ladrillo de alto,
+/// el ladrillo de la orilla se cambia por una pendiente que baja hacia afuera.
+///
+/// Cada pendiente ocupa dos filas de celdas y 3 placas: la fila alta queda bajo el escalón
+/// (lleva los botones que lo sostienen) y la baja queda al aire. No junta dos `zones`
+/// (colores) ni pisa las celdas de `taken`. Las piezas salen con `id` 0: lo pone quien llama
+pub fn plan_slopes(grid: &BrickGrid, zones: &HashMap<CellPos, u16>, taken: &HashSet<CellPos>) -> Vec<BrickPiece> {
+    let inside = |c: CellPos| grid.get(c) == CellState::Inside;
+    let zone = |c: CellPos| zones.get(&c).copied().unwrap_or(0);
+    // (dirección, giro): hacia dónde baja
+    const DIRS: [([i32; 2], u8); 4] = [([1, 0], 0), ([-1, 0], 2), ([0, 1], 3), ([0, -1], 1)];
+    let mut used: HashSet<CellPos> = taken.clone();
+    let mut cells: Vec<CellPos> = grid.cells_in(CellState::Inside).collect();
+    cells.sort_unstable_by_key(|c| (c[1], c[2], c[0]));
+    let cells_of = |low: CellPos, d: [i32; 2]| -> [CellPos; 6] { std::array::from_fn(|k| if k < 3 { [low[0], low[1] + k as i32, low[2]] } else { [low[0] - d[0], low[1] + k as i32 - 3, low[2] - d[1]] }) };
+    let fits = |low: CellPos, d: [i32; 2], used: &HashSet<CellPos>| -> bool {
+        let [x, y, z] = low;
+        let all = cells_of(low, d);
+        all.iter().all(|&c| inside(c) && !used.contains(&c) && zone(c) == zone(low))
+            && !inside([x, y + 3, z])
+            && inside([x - d[0], y + 3, z - d[1]])
+            && !inside([x + d[0], y + 1, z + d[1]])
+            && !inside([x + d[0], y + 2, z + d[1]])
+    };
+    let mut out = Vec::new();
+    for &low in &cells {
+        for (d, turns) in DIRS {
+            if !fits(low, d, &used) {
+                continue;
+            }
+            used.extend(cells_of(low, d));
+            // de 2 de ancho si la celda de al lado hace el mismo escalón
+            let side = [low[0] + d[1].abs(), low[1], low[2] + d[0].abs()];
+            let wide = fits(side, d, &used);
+            if wide {
+                used.extend(cells_of(side, d));
+            }
+            let cell = [low[0] - d[0].max(0), low[1], low[2] - d[1].max(0)];
+            out.push(BrickPiece { id: 0, shape: BrickShape { kind: BrickKind::Slope, studs: [2, if wide { 2 } else { 1 }], plates: 3 }, cell, turns, color: None, locked: false });
+            break;
+        }
+    }
+    out
+}
+
 /// Color (índice de la paleta) de cada celda a la vista de la rejilla de bloques.
 /// `border_colors` son los de la rejilla con borde ([`super::colors::cell_colors_with`]);
 /// una celda a la vista sin color propio toma el de la celda con color más cercana
@@ -319,5 +372,33 @@ mod tests {
         assert_eq!(out.len(), 26); // todas menos la del centro
         assert_eq!(out[&[0, 1, 0]], 1);
         assert_eq!(out[&[2, 1, 2]], 0);
+    }
+
+    #[test]
+    fn slopes_go_on_steps() {
+        // Escalera: base de 3 de largo y 3 placas, y encima un bloque sobre la mitad de -X
+        let mut g = BrickGrid::new(BrickSystem::standard(), [0.0; 3], [3, 6, 2]);
+        for z in 0..2 {
+            for y in 0..6 {
+                for x in 0..3 {
+                    if y < 3 || x < 2 {
+                        g.set([x, y, z], CellState::Inside);
+                    }
+                }
+            }
+        }
+        let s = plan_slopes(&g, &HashMap::new(), &HashSet::new());
+        assert_eq!(s.len(), 1, "{s:?}");
+        let p = &s[0];
+        assert_eq!((p.shape.kind, p.shape.studs, p.turns, p.cell), (BrickKind::Slope, [2, 2], 0, [1, 0, 0]));
+        // con otro color en la fila baja no se pone
+        let zones: HashMap<CellPos, u16> = (0..2).map(|z| ([2, 0, z], 5)).collect();
+        assert!(plan_slopes(&g, &zones, &HashSet::new()).is_empty());
+        // un bloque liso no lleva pendientes
+        let mut flat = BrickGrid::new(BrickSystem::standard(), [0.0; 3], [4, 3, 2]);
+        for c in [[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0], [0, 2, 0], [1, 2, 0]] {
+            flat.set(c, CellState::Inside);
+        }
+        assert!(plan_slopes(&flat, &HashMap::new(), &HashSet::new()).is_empty());
     }
 }
