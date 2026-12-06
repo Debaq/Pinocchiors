@@ -18,6 +18,7 @@
 //! Ejes: los del resto de la librería, **Y hacia arriba**. Una celda de la rejilla
 //! mide un botón en X, una placa en Y y un botón en Z.
 
+mod blocks;
 mod colors;
 mod engrave;
 mod layout;
@@ -31,6 +32,7 @@ mod types;
 mod voxel;
 
 #[allow(unused_imports)]
+pub use blocks::*;
 pub use colors::*;
 #[allow(unused_imports)]
 pub use engrave::*;

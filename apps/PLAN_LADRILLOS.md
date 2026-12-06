@@ -349,6 +349,14 @@ L5 (la parte más difícil) → L7 → L8 → L6 → L9 → L10 → L11.
   ya no borra contornos ni bisel; «Imprimir ladrillos de confirmación» (`bricks_fit_check`:
   2×2, 2×4 y placa 2×2 con el encaje elegido).
 
+- 2026-12-06 (B0, B1, B5 en código; probado por el conector con el elefante, no en la
+  ventana de la app): modo «de bloques» por defecto (`BrickJob.mode`, `blocks.rs`:
+  llenado por volumen, partes finas, migas), zonas de color en el reparto
+  (`LayoutConfig.zones`: una pieza no junta dos colores), medida de calidad
+  (`blocks_quality`), color de PLY corregido (se leía como lineal), colores que
+  sobreviven a reparar la malla, piezas con su color real en las vistas. Elefante a 33
+  botones: 1170 piezas, calidad OK, gris con colmillos blancos.
+
 ## Pendiente
 
 - Encaje: los valores de partida y el rango de la tira son estimados; corregirlos con

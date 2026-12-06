@@ -172,6 +172,8 @@ pub(crate) fn pieces_view(state: &AppState, explode: f64) -> Result<Vec<u8>, Str
     let (lo, hi) = boxes.iter().fold((boxes[0].0, boxes[0].1), |(l, h), (a, b)| (l.min(a), h.max(b)));
     let model_center = (lo + hi) * 0.5;
     let mut scene = converter_scene::Scene::new();
+    // Las piezas de un modelo de ladrillos con colores se ven de su color real
+    let brick_colors = crate::bricks::fab_piece_colors(state, pieces);
     if let Some(b) = &base {
         scene.meters_per_unit = b.meters_per_unit;
         scene.y_up = b.y_up;
@@ -188,7 +190,7 @@ pub(crate) fn pieces_view(state: &AppState, explode: f64) -> Result<Vec<u8>, Str
                 p.material = Some(i);
             }
         }
-        scene.materials.push(converter_scene::Material { name: format!("pieza_{}", piece.label), base_color_factor: piece_color(i), ..Default::default() });
+        scene.materials.push(converter_scene::Material { name: format!("pieza_{}", piece.label), base_color_factor: brick_colors[i].unwrap_or_else(|| piece_color(i)), ..Default::default() });
         scene.merge(part);
     }
     Ok(crate::commands::scene_mesh_data(&scene).to_bytes())

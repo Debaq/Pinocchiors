@@ -308,7 +308,9 @@ fn parse(data: &[u8], name: &str, load: impl Fn(&str) -> Option<Vec<u8>>) -> Res
                     }
                     if let Some(c) = &rgb {
                         let channel = |(k, ty): (usize, Scalar)| (row.scalars[k] * ty.color_scale()).clamp(0.0, 1.0) as f32;
-                        colors.push([channel(c[0]), channel(c[1]), channel(c[2]), alpha.map_or(1.0, channel)]);
+                        // Los colores de un PLY son los que se ven (sRGB); la escena los guarda lineales, como glTF
+                        let lin = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+                        colors.push([lin(channel(c[0])), lin(channel(c[1])), lin(channel(c[2])), alpha.map_or(1.0, channel)]);
                     }
                 }
             }

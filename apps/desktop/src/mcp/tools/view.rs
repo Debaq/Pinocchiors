@@ -141,10 +141,14 @@ fn view_mesh(ctx: &Ctx, args: &Value, what: &str) -> Result<Output, Fail> {
         labels: Labels::None,
         highlight_faces: HashSet::new(),
         highlight_edges: HashSet::new(),
-        face_color: Box::new(|f: u32| PALETTE[f as usize % PALETTE.len()]),
+        face_color: {
+            // Las piezas de un modelo de ladrillos con colores se ven de su color real
+            let real: Vec<Option<[u8; 3]>> = if what == "pieces" { ctx.call("bricks_fab_colors", json!({})).ok().and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default() } else { Vec::new() };
+            Box::new(move |f: u32| real.get(f as usize).copied().flatten().unwrap_or(PALETTE[f as usize % PALETTE.len()]))
+        },
     };
     let pic = render::render(&mesh, &opts).map_err(Fail::new)?;
-    let subject = if what == "pieces" { format!("the {pieces} cut pieces (one colour each)") } else { "the mesh model".into() };
+    let subject = if what == "pieces" { format!("the {pieces} pieces (brick models in their real colours, otherwise one colour each)") } else { "the mesh model".into() };
     let mut out = Output::new(
         format!("View {view_name} of {subject} ({width}×{height} px); sharp edges drawn; the triad shows X (red), Y (green), Z (blue)."),
         json!({ "show": what, "view": view_name, "triangles": mesh.triangles.len(), "pieces": pieces }),

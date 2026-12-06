@@ -103,6 +103,12 @@ pub fn voxelize(mesh: &Mesh, cfg: &GridConfig) -> Result<BrickGrid> {
     voxelize_inner(mesh, cfg).map(|(g, _)| g)
 }
 
+/// Como [`voxelize`], y además el llenado (0..1) de cada celda que la superficie
+/// atraviesa (0 para las demás), en el orden de `grid.cells`. Para el modo «de bloques»
+pub fn voxelize_fill(mesh: &Mesh, cfg: &GridConfig) -> Result<(BrickGrid, Vec<f32>)> {
+    voxelize_inner(mesh, cfg)
+}
+
 /// Rejilla y llenado de cada celda de borde (0 para las demás)
 fn voxelize_inner(mesh: &Mesh, cfg: &GridConfig) -> Result<(BrickGrid, Vec<f32>)> {
     if mesh.vertices.is_empty() || mesh.num_faces() == 0 {

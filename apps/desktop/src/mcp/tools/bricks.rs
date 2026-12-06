@@ -105,6 +105,15 @@ fn make_job(args: &Value) -> Result<Value, Fail> {
             set(&mut job, &["shell", key], v.clone());
         }
     }
+    if let Some(v) = args.get("mode") {
+        set(&mut job, &["mode"], v.clone());
+    }
+    if arg_bool(args, "colors") == Some(true) && job["palette"]["colors"].as_array().is_none_or(Vec::is_empty) {
+        job["palette"] = serde_json::to_value(pinocchio_print3d::BrickPalette::basic()).map_err(|e| Fail::new(e.to_string()))?;
+    }
+    if let Some(v) = args.get("min_fill") {
+        set(&mut job, &["blocks", "min_fill"], v.clone());
+    }
     if let Some(v) = args.get("grip") {
         set(&mut job, &["fit", "grip"], v.clone());
     }
@@ -124,8 +133,11 @@ fn make_job(args: &Value) -> Result<Value, Fail> {
 const PLAN: Tool = Tool {
     name: "print_bricks_plan",
     title: "Split the model into bricks (preview)",
-    description: "Turns the active mesh model into a brick-built model: standard bricks fill the inside and custom \
-pieces form the outer shell that follows the surface. This step only splits it and reports (nothing is made yet; run it \
+    description: "Turns the active mesh model into a brick-built model. `mode` blocks (default): the whole model is \
+approximated with standard catalogue pieces, studs showing, nothing smaller than a 1x1 plate (bigger models look \
+better: 30+ studs long). `mode` exact: standard bricks inside plus custom shell pieces that follow the real surface. \
+`colors: true` takes the model's colors with the basic palette (or give `job.palette`); a piece never mixes two \
+visible colors. This step only splits it and reports (nothing is made yet; run it \
 again with other settings as often as needed; the last one stays for the other `print_bricks_*` tools). Size of the \
 model: `height_plates` (3 plates = 1 brick tall), `height_mm` or `width_studs` (the larger of X and Z), or `scale` (a \
 factor over the current size; default 1). `best_fit` picks the grid shift (0 or half a stud) that follows the shape \
@@ -134,12 +146,16 @@ or custom with `pitch`. `hollow` leaves the inside empty with walls, floor/ceili
 fewer pieces and less weight). `band_plates` is the height of each shell band (3 = one brick), `max_studs` the longest \
 side of a shell piece, `joint_gap` the gap between shell pieces in mm. `resin` starts from the resin fit. `job` is the \
 full settings object (grid, layout, shell, fit, palette) for total control; the simple parameters win over it. Reports \
-size in studs and mm, interior and shell pieces, loose groups, weak-grip pieces, `loose` shell pieces (little grip: \
+size in studs and mm, pieces, in blocks mode a `quality` check (interlocked, weak grips, share of 1x1 plates, volume \
+against the model, `ok`), interior and shell pieces, loose groups, weak-grip pieces, `loose` shell pieces (little grip: \
 glue them) and `blocked` ones (cannot drop straight down), stability and notes. Example: {\"height_plates\": 36, \
 \"size\": \"double\", \"hollow\": true}.",
     input: || {
         let mut props = system_props();
         props.extend([
+            ("mode", one_of("blocks: catalogue pieces only (default). exact: bricks inside + custom shell", &["blocks", "exact"]), false),
+            ("colors", boolean("Use the model's colors with the basic palette (default false = one color)"), false),
+            ("min_fill", number_in("Blocks: how full a surface cell must be to get a piece, 0-1 (default 0.5; lower = fatter model)", 0.05, 0.95), false),
             ("height_plates", integer("Final height in plates (3 plates = 1 brick)", 1), false),
             ("height_mm", number_in("Final height in mm", 1.0, 5000.0), false),
             ("width_studs", integer("Final width in studs (the larger of X and Z)", 1), false),
@@ -206,8 +222,22 @@ fn plan(ctx: &Ctx, args: &Value) -> Result<Output, Fail> {
             "Brick model: {} x {} studs, {} plates ({} bricks) tall; {} x {} x {} mm; scale {}.",
             g["studs"][0], g["studs"][1], plates, num(plates as f64 / 3.0), num(f(&g["size_mm"][0])), num(f(&g["size_mm"][1])), num(f(&g["size_mm"][2])), num(scale)
         ),
-        format!("Interior: {} standard pieces. Shell: {} custom pieces ({} split to be assemblable).", r["interior_pieces"], r["shell_pieces"], r["splits"]),
+        if r["mode"] == "blocks" {
+            let q = &r["quality"];
+            format!(
+                "Blocks: {} catalogue pieces, no custom shell. Quality: {}; {:.0}% are 1x1 plates; built volume {:.0}% of the model.",
+                r["interior_pieces"],
+                if q["ok"] == true { "OK" } else { "needs work" },
+                f(&q["tiny_share"]) * 100.0,
+                f(&q["volume_ratio"]) * 100.0
+            )
+        } else {
+            format!("Interior: {} standard pieces. Shell: {} custom pieces ({} split to be assemblable).", r["interior_pieces"], r["shell_pieces"], r["splits"])
+        },
     ];
+    for c in r["colors"].as_array().into_iter().flatten() {
+        lines.push(format!("  color {}: {} pieces", c["name"].as_str().unwrap_or("?"), c["pieces"]));
+    }
     let layout = &r["layout"];
     let mut warnings = Vec::new();
     let n = |v: &Value| v.as_array().map_or(0, Vec::len);

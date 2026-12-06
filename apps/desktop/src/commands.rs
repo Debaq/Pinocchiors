@@ -4490,11 +4490,12 @@ pub(crate) fn mesh_to_scene(mesh: &Mesh, name: &str, base: Option<&Scene>) -> Sc
         .collect();
     let normals = compute_vertex_normals(&positions, &triangles);
 
-    let primitive = Primitive {
-        attributes: vec![VertexAttribute::Positions(positions), VertexAttribute::Normals(normals)],
-        indices: Some(IndexData::U32(triangles.into_iter().flatten().collect())),
-        material: None,
-    };
+    let mut attributes = vec![VertexAttribute::Positions(positions.clone()), VertexAttribute::Normals(normals)];
+    // Los colores de vértice del modelo de antes se traspasan por cercanía (pintura de un escaneo, zonas de color)
+    if let Some(colors) = base.and_then(|b| nearest_vertex_colors(b, &positions)) {
+        attributes.push(VertexAttribute::Colors(colors));
+    }
+    let primitive = Primitive { attributes, indices: Some(IndexData::U32(triangles.into_iter().flatten().collect())), material: None };
 
     let mut scene = Scene {
         meshes: vec![SceneMesh { name: name.to_string(), primitives: vec![primitive] }],
@@ -4513,6 +4514,67 @@ pub(crate) fn mesh_to_scene(mesh: &Mesh, name: &str, base: Option<&Scene>) -> Sc
         scene.y_up = base.y_up;
     }
     scene
+}
+
+/// Color de vértice de `base` más cercano a cada punto (`None` si `base` no tiene colores de vértice).
+/// Sirve para no perder la pintura cuando una operación rehace la malla
+pub(crate) fn nearest_vertex_colors(base: &Scene, points: &[[f32; 3]]) -> Option<Vec<[f32; 4]>> {
+    let mut src: Vec<([f32; 3], [f32; 4])> = Vec::new();
+    for prim in base.world_primitives() {
+        if let Some(colors) = &prim.colors {
+            src.extend(prim.positions.iter().copied().zip(colors.iter().copied()));
+        }
+    }
+    if src.is_empty() || points.is_empty() {
+        return None;
+    }
+    let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+    for (p, _) in &src {
+        for a in 0..3 {
+            lo[a] = lo[a].min(p[a]);
+            hi[a] = hi[a].max(p[a]);
+        }
+    }
+    // Rejilla con unos pocos vértices por celda
+    let diag = (0..3).map(|a| (hi[a] - lo[a]).powi(2)).sum::<f32>().sqrt().max(1e-9);
+    let cell = (diag / (src.len() as f32).cbrt().max(1.0)).max(diag * 1e-4);
+    let key = |p: &[f32; 3]| -> [i32; 3] { std::array::from_fn(|a| ((p[a] - lo[a]) / cell).floor() as i32) };
+    let mut grid: std::collections::HashMap<[i32; 3], Vec<u32>> = std::collections::HashMap::new();
+    for (i, (p, _)) in src.iter().enumerate() {
+        grid.entry(key(p)).or_default().push(i as u32);
+    }
+    let out = points
+        .iter()
+        .map(|p| {
+            let k = key(p);
+            let mut best: Option<(f32, u32)> = None;
+            for ring in 1..=6i32 {
+                for dx in -ring..=ring {
+                    for dy in -ring..=ring {
+                        for dz in -ring..=ring {
+                            // solo la capa nueva de celdas
+                            if dx.abs().max(dy.abs()).max(dz.abs()) != ring && ring > 1 {
+                                continue;
+                            }
+                            for &i in grid.get(&[k[0] + dx, k[1] + dy, k[2] + dz]).into_iter().flatten() {
+                                let q = src[i as usize].0;
+                                let d = (0..3).map(|a| (q[a] - p[a]).powi(2)).sum::<f32>();
+                                if best.is_none_or(|(b, _)| d < b) {
+                                    best = Some((d, i));
+                                }
+                            }
+                        }
+                    }
+                }
+                // lo hallado ya no puede mejorar en capas más lejanas
+                if best.is_some_and(|(d, _)| d.sqrt() <= (ring as f32 - 1.0).max(0.0) * cell || ring >= 2) {
+                    break;
+                }
+            }
+            best.map_or([1.0, 1.0, 1.0, 1.0], |(_, i)| src[i as usize].1)
+        })
+        .collect();
+    Some(out)
 }
 
 /// Escala la escena uniformemente respecto de `center` (espacio mundo)

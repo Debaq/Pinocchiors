@@ -12,20 +12,37 @@
 
 use std::collections::{HashMap, HashSet};
 
+use pinocchio_math::Real;
 use pinocchio_mesh::Mesh;
 use serde::{Deserialize, Serialize};
 
+use super::blocks::{BlocksConfig, BlocksReport, block_colors, block_grid};
 use super::colors::{BrickPalette, ColorOverrides, PieceColor, SurfaceColors, apply_colors_with, cell_colors_with, color_shell_with};
 use super::layout::{LayoutConfig, LayoutReport, layout_interior};
 use super::shell::{LockedShell, ShellConfig, ShellPlan, ShellReport, assembly_order, build_shell_with, plan_shell_locked, prepare_grid};
 use super::types::{BrickColor, BrickFit, BrickGrid, BrickModel, BrickPiece, CellPos, CellState};
-use super::voxel::{GridConfig, voxelize};
+use super::voxel::{GridConfig, voxelize, voxelize_fill};
 use crate::error::Result;
+
+/// Cómo se arma el modelo
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BrickMode {
+    /// De bloques: todo con piezas de catálogo, el modelo se aproxima (lo normal)
+    #[default]
+    Blocks,
+    /// Forma exacta: interior de ladrillos y cáscara de piezas a medida
+    Exact,
+}
 
 /// Todos los ajustes de un modelo de ladrillos: lo que se guarda en el proyecto
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BrickJob {
+    /// De bloques (piezas de catálogo) o forma exacta (cáscara a medida)
+    pub mode: BrickMode,
+    /// Modo de bloques: qué celdas se llenan
+    pub blocks: BlocksConfig,
     /// Rejilla: tamaño del sistema y corrimiento
     pub grid: GridConfig,
     /// Interior: piezas disponibles, hueco, piezas fijadas
@@ -59,6 +76,8 @@ pub struct Retouched {
 impl Default for BrickJob {
     fn default() -> Self {
         Self {
+            mode: BrickMode::default(),
+            blocks: BlocksConfig::default(),
             grid: GridConfig::default(),
             layout: LayoutConfig::default(),
             shell: ShellConfig::default(),
@@ -92,6 +111,8 @@ pub struct BrickPlanned {
     /// Piezas fijadas (del interior y de la cáscara) que esta vez no se usaron: la
     /// rejilla cambió y ya no caben donde estaban, así que se repartieron solas
     pub stale: Vec<u32>,
+    /// Modo de bloques: celdas llenas, partes finas conservadas y migas quitadas
+    pub blocks: BlocksReport,
 }
 
 /// Las fijadas del interior que siguen cabiendo en la rejilla (todas sus celdas
@@ -114,6 +135,9 @@ fn usable_locked(grid: &BrickGrid, locked: &[BrickPiece]) -> (Vec<BrickPiece>, V
 /// Reparte el modelo en piezas. `mesh` llega ya escalada y orientada (mm, Y
 /// arriba); `surface` trae el color de la superficie, si el modelo tiene.
 pub fn plan_bricks(mesh: &Mesh, surface: Option<&SurfaceColors>, job: &BrickJob) -> Result<BrickPlanned> {
+    if job.mode == BrickMode::Blocks {
+        return plan_blocks(mesh, surface, job);
+    }
     let mut grid = voxelize(mesh, &job.grid)?;
     prepare_grid(mesh, &mut grid, &job.shell)?;
     // Las fijadas que ya no caben se ignoran esta vez (se avisan) en vez de cortar todo
@@ -139,7 +163,81 @@ pub fn plan_bricks(mesh: &Mesh, surface: Option<&SurfaceColors>, job: &BrickJob)
     let order = assembly_order(&interior, &plan);
     stale.extend(plan.stale.iter().copied());
     stale.sort_unstable();
-    Ok(BrickPlanned { grid, interior, layout, plan, cell_colors, piece_colors, order, stale })
+    Ok(BrickPlanned { grid, interior, layout, plan, cell_colors, piece_colors, order, stale, blocks: BlocksReport::default() })
+}
+
+/// El reparto del modo «de bloques»: todas las piezas son de catálogo y van en
+/// `interior`; no hay cáscara. Una pieza a la vista lleva el color de la superficie
+/// (nunca junta dos colores); las que no se ven, `interior_color`.
+fn plan_blocks(mesh: &Mesh, surface: Option<&SurfaceColors>, job: &BrickJob) -> Result<BrickPlanned> {
+    // rejilla con todo el borde, para medir llenado y color antes de decidir
+    let (border, fills) = voxelize_fill(mesh, &GridConfig { border_min_fill: 0.0, ..job.grid })?;
+    let (grid, blocks) = block_grid(&border, &fills, &job.blocks);
+    let cell_colors = match surface {
+        Some(s) if !job.palette.colors.is_empty() => block_colors(&grid, &cell_colors_with(&border, s, &job.palette, &job.overrides)),
+        _ => HashMap::new(),
+    };
+    let (locked, stale) = usable_locked(&grid, &job.layout.locked);
+    let mut layout_cfg = LayoutConfig { locked, ..job.layout.clone() };
+    layout_cfg.reserved.extend(stale.iter().copied());
+    layout_cfg.zones = cell_colors.iter().map(|(&c, &i)| (c, i as u16 + 1)).collect();
+    let (mut interior, layout) = layout_interior(&grid, &layout_cfg)?;
+    if !job.palette.colors.is_empty() {
+        let rgb = |i: usize| job.palette.colors.get(i).map(|c| c.rgb);
+        for p in &mut interior {
+            if let Some(c) = job.overrides.pieces.get(&p.id).and_then(|&i| rgb(i)) {
+                p.color = Some(c);
+            } else if !(p.locked && p.color.is_some()) {
+                let seen = p.cells().find_map(|c| cell_colors.get(&c).copied());
+                p.color = Some(seen.and_then(rgb).unwrap_or(job.interior_color));
+            }
+        }
+    }
+    let plan = ShellPlan::default();
+    let order = assembly_order(&interior, &plan);
+    Ok(BrickPlanned { grid, interior, layout, plan, cell_colors, piece_colors: Vec::new(), order, stale, blocks })
+}
+
+/// Qué tan bueno quedó un armado de bloques: lo que se mira para decir «está para entregar»
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct BlocksQuality {
+    /// Piezas en total
+    pub pieces: usize,
+    /// Grupos de piezas que no quedan trabados con el resto (debe ser 0)
+    pub loose_groups: usize,
+    /// Piezas que cuelgan de muy pocos botones (mejor 0)
+    pub weak: usize,
+    /// Costuras verticales largas
+    pub seams: usize,
+    /// Fracción de las piezas que son placas 1×1 (mucho = armado tedioso y frágil)
+    pub tiny_share: Real,
+    /// Volumen del armado sobre el del modelo (1 = igual; se aleja si el tamaño es chico para la forma)
+    pub volume_ratio: Real,
+    /// El centro de peso cae sobre la base
+    pub stable: bool,
+    /// Pasa todo: trabado, estable, sin agarres débiles y con menos de un tercio de 1×1
+    pub ok: bool,
+}
+
+/// Mide un armado de bloques contra su modelo (`mesh` en mm, la misma del reparto)
+pub fn blocks_quality(mesh: &Mesh, planned: &BrickPlanned) -> BlocksQuality {
+    let pieces = planned.interior.len();
+    let tiny = planned.interior.iter().filter(|p| p.shape.studs == [1, 1] && p.shape.plates == 1).count();
+    let cell = planned.grid.system.cell_size();
+    let built = planned.grid.count(CellState::Inside) as Real * cell[0] * cell[1] * cell[2];
+    let model = mesh.volume().abs();
+    let mut q = BlocksQuality {
+        pieces,
+        loose_groups: planned.layout.loose_groups,
+        weak: planned.layout.weak.len(),
+        seams: planned.layout.seams,
+        tiny_share: if pieces > 0 { tiny as Real / pieces as Real } else { 0.0 },
+        volume_ratio: if model > 1e-9 { built / model } else { 0.0 },
+        stable: planned.layout.stable,
+        ok: false,
+    };
+    q.ok = pieces > 0 && q.loose_groups == 0 && q.weak == 0 && q.stable && q.tiny_share < 1.0 / 3.0;
+    q
 }
 
 /// Da forma a la cáscara de un modelo ya repartido y devuelve el modelo armado
@@ -150,6 +248,10 @@ pub fn build_bricks(mesh: &Mesh, planned: &BrickPlanned, job: &BrickJob) -> Resu
 /// Igual que [`build_bricks`], con la malla de las piezas de la cáscara
 /// retocadas a mano (número → malla en su lugar, mm): esas no se rehacen
 pub fn build_bricks_with(mesh: &Mesh, planned: &BrickPlanned, job: &BrickJob, retouched: &HashMap<u32, Mesh>) -> Result<(BrickModel, ShellReport)> {
+    if job.mode == BrickMode::Blocks {
+        // todo es de catálogo y ya trae su color: no hay nada que tallar
+        return Ok((BrickModel { grid: planned.grid.clone(), interior: planned.interior.clone(), shell: Vec::new() }, ShellReport::default()));
+    }
     let (shell, report) = build_shell_with(mesh, &planned.grid, &planned.interior, &planned.plan, &job.fit, &job.shell, retouched, None)?;
     let mut model = BrickModel { grid: planned.grid.clone(), interior: planned.interior.clone(), shell };
     if !job.palette.colors.is_empty() {
@@ -177,13 +279,43 @@ mod tests {
     }
 
     #[test]
+    fn blocks_mode_on_a_sphere() {
+        let mesh = sphere(28.0);
+        let (pos, tri) = triangles(&mesh);
+        let colors = pos.iter().map(|p| if p.y() > 28.0 { [220, 30, 30] } else { [30, 60, 200] }).collect();
+        let surface = SurfaceColors::new(pos.iter().map(|p| [p.x(), p.y(), p.z()]).collect(), tri.iter().map(|t| t.map(|i| i as u32)).collect(), SurfaceColorData::PerVertex(colors)).unwrap();
+        let job = BrickJob { palette: BrickPalette::basic(), ..Default::default() };
+        assert_eq!(job.mode, BrickMode::Blocks);
+        let planned = plan_bricks(&mesh, Some(&surface), &job).unwrap();
+        // todo de catálogo: sin cáscara y sin celdas de borde
+        assert!(planned.plan.pieces.is_empty());
+        assert_eq!(planned.grid.count(CellState::Border), 0);
+        assert_eq!(planned.order.len(), planned.interior.len());
+        // ninguna pieza junta dos colores a la vista, y los dos colores aparecen
+        let mut seen: HashSet<[u8; 3]> = HashSet::new();
+        for p in &planned.interior {
+            let cs: HashSet<usize> = p.cells().filter_map(|c| planned.cell_colors.get(&c).copied()).collect();
+            assert!(cs.len() <= 1, "la pieza {} junta {} colores", p.id, cs.len());
+            seen.insert(p.color.unwrap());
+        }
+        assert!(seen.len() >= 3, "dos colores a la vista y el del interior");
+        let q = blocks_quality(&mesh, &planned);
+        assert_eq!(q.loose_groups, 0);
+        assert!((0.9..1.1).contains(&q.volume_ratio), "volumen {}", q.volume_ratio);
+        // construir no talla nada
+        let (model, report) = build_bricks(&mesh, &planned, &job).unwrap();
+        assert!(model.shell.is_empty() && report.empty == 0);
+        assert_eq!(model.interior.len(), planned.interior.len());
+    }
+
+    #[test]
     fn whole_path_on_a_sphere() {
         let mesh = sphere(28.0);
         let (pos, tri) = triangles(&mesh);
         // mitad de arriba roja, mitad de abajo azul
         let colors = pos.iter().map(|p| if p.y() > 28.0 { [220, 30, 30] } else { [30, 60, 200] }).collect();
         let surface = SurfaceColors::new(pos.iter().map(|p| [p.x(), p.y(), p.z()]).collect(), tri.iter().map(|t| t.map(|i| i as u32)).collect(), SurfaceColorData::PerVertex(colors)).unwrap();
-        let job = BrickJob { palette: BrickPalette::basic(), ..Default::default() };
+        let job = BrickJob { mode: BrickMode::Exact, palette: BrickPalette::basic(), ..Default::default() };
         let planned = plan_bricks(&mesh, Some(&surface), &job).unwrap();
         assert!(!planned.interior.is_empty() && !planned.plan.pieces.is_empty());
         assert_eq!(planned.layout.loose_groups, 0);
@@ -217,7 +349,7 @@ mod tests {
     #[test]
     fn locked_pieces_keep_their_numbers() {
         let mesh = sphere(24.0);
-        let job = BrickJob::default();
+        let job = BrickJob { mode: BrickMode::Exact, ..Default::default() };
         let planned = plan_bricks(&mesh, None, &job).unwrap();
         assert!(planned.stale.is_empty());
         // Fija un ladrillo del interior y una pieza de la cáscara
@@ -260,7 +392,7 @@ mod tests {
 
     #[test]
     fn job_roundtrips_as_json() {
-        let job = BrickJob { palette: BrickPalette::basic(), ..Default::default() };
+        let job = BrickJob { mode: BrickMode::Exact, palette: BrickPalette::basic(), ..Default::default() };
         let back: BrickJob = serde_json::from_str(&serde_json::to_string(&job).unwrap()).unwrap();
         assert_eq!(back.shell, job.shell);
         assert_eq!(back.palette.colors.len(), 12);

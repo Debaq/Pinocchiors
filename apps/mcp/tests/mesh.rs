@@ -542,7 +542,17 @@ fn bricks_from_a_block() {
     let (text, _, err) = call(&s, "print_bricks_build", json!({}));
     assert!(err, "{text}");
 
-    let (text, _) = ok(&s, "print_bricks_plan", json!({ "size": "standard" }));
+    // De bloques (lo normal): todo con piezas de catálogo, sin cáscara
+    let (text, data) = ok(&s, "print_bricks_plan", json!({ "size": "standard" }));
+    assert!(text.contains("Blocks") && data["shell_pieces"] == 0, "{text}");
+    assert!(data["quality"]["ok"] == true, "{text}");
+    let (text, data) = ok(&s, "print_bricks_build", json!({}));
+    assert!(data["piece_count"].as_u64().is_some_and(|n| n > 4), "{text}");
+    let (text, data) = ok(&s, "print_bricks_plates", json!({}));
+    assert!(data["piece_count"].as_u64().is_some_and(|n| n > 4), "{text}");
+
+    // Forma exacta: interior de ladrillos y cáscara a medida
+    let (text, _) = ok(&s, "print_bricks_plan", json!({ "size": "standard", "mode": "exact" }));
     assert!(text.to_lowercase().contains("shell"), "{text}");
     let (text, data) = ok(&s, "print_bricks_build", json!({}));
     assert!(data["piece_count"].as_u64().is_some_and(|n| n > 4), "{text}");

@@ -294,8 +294,49 @@ export const BricksPanel: Component<BricksPanelProps> = (props) => {
       setBusy(undefined);
     }
   };
+  const blocksMode = () => job().mode !== "exact";
   const gridTab = () => (
     <div class="space-y-4">
+      <Section title={t("Tipo de armado")}>
+        <div class="grid grid-cols-2 gap-1">
+          <For each={[{ id: "blocks", label: "De bloques" }, { id: "exact", label: "Forma exacta" }] as { id: BrickJob["mode"]; label: string }[]}>
+            {(o) => (
+              <button
+                type="button"
+                class={clsx("rounded border px-1 py-1.5 text-[11px] transition-colors", job().mode === o.id ? "border-orange bg-orange/15 text-orange" : "border-border text-text-muted hover:border-orange/60 hover:text-text")}
+                onClick={() => patch({ mode: o.id })}
+              >
+                {t(o.label)}
+              </button>
+            )}
+          </For>
+        </div>
+        <Note>
+          {blocksMode()
+            ? t("Todo con piezas de catálogo y los botones a la vista: el modelo se aproxima, como un set armable. Más grande = más parecido.")
+            : t("Interior de ladrillos y, por fuera, piezas a medida que copian la forma exacta del modelo.")}
+        </Note>
+        <Show when={blocksMode()}>
+          <NumberInput label={t("Relleno del borde")} suffix="%" value={Math.round(job().blocks.min_fill * 100)} min={20} max={80} step={5} onChange={(v) => patch({ blocks: { ...job().blocks, min_fill: Math.min(0.8, Math.max(0.2, v / 100)) } })} />
+          <Note>{t("Cuánto debe ocupar el modelo una celda del borde para que lleve pieza. Más bajo = modelo más gordo; más alto = más flaco.")}</Note>
+        </Show>
+      </Section>
+      <Show when={blocksMode() && summary()?.quality}>
+        {(q) => (
+          <Section title={t("Calidad del armado")}>
+            <Note tone={q().ok ? "ok" : "warn"}>{q().ok ? t("Listo para armar: todo trabado, estable y sin agarres débiles") : t("Todavía no está para entregar: revisa los avisos")}</Note>
+            <p class="text-[11px] text-text">{t("{n} piezas de catálogo", { n: q().pieces })}</p>
+            <p class="text-[11px] text-text-muted">{t("Placas 1×1: {p} % de las piezas", { p: Math.round(q().tiny_share * 100) })}</p>
+            <p class="text-[11px] text-text-muted">{t("Volumen del armado: {p} % del modelo", { p: Math.round(q().volume_ratio * 100) })}</p>
+            <Show when={q().loose_groups > 0}>
+              <Note tone="bad">{t("{n} grupos de piezas no quedan trabados con el resto", { n: q().loose_groups })}</Note>
+            </Show>
+            <Show when={q().weak > 0}>
+              <Note tone="warn">{t("{n} piezas cuelgan de muy pocos botones", { n: q().weak })}</Note>
+            </Show>
+          </Section>
+        )}
+      </Show>
       <Section title={t("Tamaño de los ladrillos")}>
         <div class="grid grid-cols-3 gap-1">
           <For each={[{ id: "standard", label: "Estándar (8 mm)" }, { id: "double", label: "Doble (16 mm)" }, { id: "custom", label: "Libre" }] as { id: BrickScaleKind; label: string }[]}>
@@ -1189,7 +1230,7 @@ export const BricksPanel: Component<BricksPanelProps> = (props) => {
         )}
       </Show>
       <nav class="flex flex-wrap gap-0.5 border-b border-border/50 pb-1">
-        <For each={TABS}>
+        <For each={TABS.filter((x) => x.id !== "shell" || !blocksMode())}>
           {(item) => (
             <button
               type="button"

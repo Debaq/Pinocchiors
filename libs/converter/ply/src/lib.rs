@@ -91,7 +91,10 @@ pub fn export_ply_bytes(scene: &Scene) -> Result<Vec<u8>, PlyExportError> {
                 put_f32s(&mut out, &[uv[i][0], 1.0 - uv[i][1]]);
             }
             if has_colors && let Some(c) = colors {
-                out.extend(c[i].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8));
+                // La escena los guarda lineales; el PLY lleva los que se ven (sRGB). El alfa va tal cual
+                let srgb = |v: f32| if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+                let c = [srgb(c[i][0].clamp(0.0, 1.0)), srgb(c[i][1].clamp(0.0, 1.0)), srgb(c[i][2].clamp(0.0, 1.0)), c[i][3].clamp(0.0, 1.0)];
+                out.extend(c.map(|v| (v * 255.0).round() as u8));
             }
         }
     }
@@ -171,7 +174,8 @@ mod tests {
         assert!(head.contains("property uchar alpha"));
         // Primer vértice: 3 + 3 + 2 floats y luego RGBA
         let color = &bytes[head.len() + 32..head.len() + 36];
-        assert_eq!(color, [255, 128, 0, 255]);
+        // 0,5 lineal se ve como 188 (sRGB)
+        assert_eq!(color, [255, 188, 0, 255]);
     }
 
     #[test]

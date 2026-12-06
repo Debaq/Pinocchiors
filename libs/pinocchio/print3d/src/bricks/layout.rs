@@ -167,11 +167,15 @@ pub struct LayoutConfig {
     /// lo que se llena y el llenado se rehace una vez (solo se acepta si no empeora)
     #[serde(default)]
     pub apply_reinforcements: bool,
+    /// Zonas (p. ej. colores a la vista): una pieza nunca junta celdas de dos zonas
+    /// distintas. Las celdas que no están aquí no restringen. No se guarda: se calcula
+    #[serde(skip)]
+    pub zones: HashMap<CellPos, u16>,
 }
 
 impl Default for LayoutConfig {
     fn default() -> Self {
-        Self { allowed: default_allowed_shapes(), hollow: None, locked: Vec::new(), first_id: 1, reserved: Vec::new(), seed: 0, max_repairs: 300, apply_reinforcements: false }
+        Self { allowed: default_allowed_shapes(), hollow: None, locked: Vec::new(), first_id: 1, reserved: Vec::new(), seed: 0, max_repairs: 300, apply_reinforcements: false, zones: HashMap::new() }
     }
 }
 
@@ -351,6 +355,8 @@ struct Ctx {
     /// Formas permitidas `[fx, fz, h]` en los dos giros (para fusionar)
     allowed: HashSet<[i32; 3]>,
     regions: usize,
+    /// Zona de cada celda (0 = sin restricción); vacío si no hay zonas
+    zone: Vec<u16>,
 }
 
 impl Ctx {
@@ -444,6 +450,28 @@ impl Ctx {
                     match self.at(x, yy, z) {
                         Some(i) if self.fill[i] && self.owner[i] == NONE => {}
                         _ => return false,
+                    }
+                }
+            }
+        }
+        self.one_zone([mx, y, mz], [fx, fz], h)
+    }
+
+    /// La caja no junta celdas de dos zonas distintas
+    fn one_zone(&self, p: [i32; 3], f: [i32; 2], h: i32) -> bool {
+        if self.zone.is_empty() {
+            return true;
+        }
+        let mut seen = 0u16;
+        for yy in p[1]..p[1] + h {
+            for z in p[2]..p[2] + f[1] {
+                for x in p[0]..p[0] + f[0] {
+                    let zn = self.at(x, yy, z).map_or(0, |i| self.zone[i]);
+                    if zn != 0 {
+                        if seen != 0 && seen != zn {
+                            return false;
+                        }
+                        seen = zn;
                     }
                 }
             }
@@ -635,7 +663,7 @@ impl Ctx {
                         }
                         [p.f[0], p.f[1] + q.f[1]]
                     };
-                    if !self.allowed.contains(&[f[0], f[1], p.h]) || self.repeats_neighbor(p.p, f, p.h) {
+                    if !self.allowed.contains(&[f[0], f[1], p.h]) || self.repeats_neighbor(p.p, f, p.h) || !self.one_zone(p.p, f, p.h) {
                         continue;
                     }
                     self.remove(q_slot);
@@ -1011,6 +1039,18 @@ pub fn layout_interior(grid: &BrickGrid, cfg: &LayoutConfig) -> Result<(Vec<Bric
         None => (is_inside.clone(), 0),
     };
 
+    // zonas en coordenadas de la caja
+    let mut zone: Vec<u16> = Vec::new();
+    if !cfg.zones.is_empty() {
+        zone = vec![0; len];
+        for (c, &zn) in &cfg.zones {
+            let (x, y, z) = (c[0] - lo[0], c[1] - lo[1], c[2] - lo[2]);
+            if x >= 0 && y >= 0 && z >= 0 && x < n[0] && y < n[1] && z < n[2] {
+                zone[(x + n[0] * (z + n[2] * y)) as usize] = zn;
+            }
+        }
+    }
+
     // llenado, fusión, reparación (se puede repetir con celdas extra a llenar)
     let solve = |extra: &HashSet<usize>| -> (Ctx, Analysis, usize) {
         let mut ctx = Ctx {
@@ -1024,6 +1064,7 @@ pub fn layout_interior(grid: &BrickGrid, cfg: &LayoutConfig) -> Result<(Vec<Bric
             cands: cands.clone(),
             allowed: allowed.clone(),
             regions: 0,
+            zone: zone.clone(),
         };
         for (k, lp) in cfg.locked.iter().enumerate() {
             let [fx, fz] = lp.footprint();
@@ -1788,6 +1829,24 @@ mod tests {
         // la caja maciza no tiene agarres débiles
         let (_, r) = run(&boxed([8, 9, 8]), &LayoutConfig::default());
         assert!(r.weak.is_empty());
+    }
+
+    #[test]
+    fn zones_are_never_mixed() {
+        // mitad izquierda zona 1, mitad derecha zona 2: ninguna pieza cruza
+        let grid = boxed([8, 6, 4]);
+        let zones: HashMap<CellPos, u16> = grid.cells_in(CellState::Inside).map(|c| (c, if c[0] < 4 { 1 } else { 2 })).collect();
+        let cfg = LayoutConfig { zones, ..Default::default() };
+        let (pieces, _) = run(&grid, &cfg);
+        for p in &pieces {
+            let xs: Vec<i32> = p.cells().map(|c| c[0]).collect();
+            assert!(xs.iter().all(|&x| x < 4) || xs.iter().all(|&x| x >= 4), "la pieza {} cruza zonas", p.id);
+        }
+        // solo la cara de afuera con zona: el interior sin zona se junta con cualquiera
+        let zones: HashMap<CellPos, u16> = grid.cells_in(CellState::Inside).filter(|c| c[2] == 0).map(|c| (c, if c[0] < 4 { 1 } else { 2 })).collect();
+        let (pieces, report) = run(&grid, &LayoutConfig { zones, ..Default::default() });
+        assert_eq!(report.loose_groups, 0);
+        assert!(pieces.iter().any(|p| p.cells().any(|c| c[0] < 4) && p.cells().any(|c| c[0] >= 4)));
     }
 
     #[test]

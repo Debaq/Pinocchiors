@@ -153,12 +153,42 @@ pub struct PlanSummary {
     /// Piezas de la cáscara por color de la paleta (vacío sin colores)
     pub colors: Vec<ColorCount>,
     pub notes: Vec<String>,
+    /// De bloques o forma exacta
+    pub mode: p3d::BrickMode,
+    /// Modo de bloques: qué tan bueno quedó el armado
+    pub quality: Option<p3d::BlocksQuality>,
+    /// Modo de bloques: celdas llenas, partes finas conservadas y migas quitadas
+    pub blocks: p3d::BlocksReport,
 }
 
-fn summarize(planned: &BrickPlanned, job: &p3d::BrickJob, scale: f64) -> PlanSummary {
+fn summarize(planned: &BrickPlanned, job: &p3d::BrickJob, scale: f64, mesh: &Mesh) -> PlanSummary {
     let mut notes = Vec::new();
     let mut colors = Vec::new();
-    if !job.palette.colors.is_empty() {
+    let blocks_mode = job.mode == p3d::BrickMode::Blocks;
+    let quality = blocks_mode.then(|| p3d::blocks_quality(mesh, planned));
+    if blocks_mode {
+        // todas las piezas son de catálogo: se cuentan por el color que llevan
+        for c in &job.palette.colors {
+            let n = planned.interior.iter().filter(|p| p.color == Some(c.rgb)).count();
+            if n > 0 {
+                colors.push(ColorCount { name: c.name.clone(), rgb: c.rgb, pieces: n });
+            }
+        }
+        if !job.palette.colors.is_empty() && planned.cell_colors.is_empty() {
+            notes.push("No se pudo leer el color del objeto: las piezas salen de un solo color.".to_string());
+        }
+        if planned.blocks.thin_kept > 0 {
+            notes.push(format!("{} celdas de partes finas se engrosaron a una pieza para no perderlas", planned.blocks.thin_kept));
+        }
+        if let Some(q) = &quality {
+            if q.volume_ratio < 0.85 || q.volume_ratio > 1.15 {
+                notes.push("A este tamaño el armado se aleja de la forma del modelo: conviene hacerlo más grande.".to_string());
+            }
+            if q.tiny_share >= 1.0 / 3.0 {
+                notes.push("Más de un tercio de las piezas son placas 1×1: conviene un tamaño mayor o menos colores.".to_string());
+            }
+        }
+    } else if !job.palette.colors.is_empty() {
         if planned.piece_colors.is_empty() {
             notes.push("No se pudo leer el color del objeto: la cáscara sale sin colores.".to_string());
         } else {
@@ -189,6 +219,9 @@ fn summarize(planned: &BrickPlanned, job: &p3d::BrickJob, scale: f64) -> PlanSum
         scale,
         colors,
         notes,
+        mode: job.mode,
+        quality,
+        blocks: planned.blocks,
     }
 }
 
@@ -204,7 +237,7 @@ pub(crate) fn bricks_plan_impl(state: &AppState, job: p3d::BrickJob, scale: f64)
         let (mesh, k) = scaled_mesh(state, scale)?;
         let surface = if job.palette.colors.is_empty() { None } else { surface_colors(state, k * scale.max(1e-9)) };
         let planned = p3d::plan_bricks(&mesh, surface.as_ref(), &job).map_err(|e| e.to_string())?;
-        let summary = summarize(&planned, &job, scale);
+        let summary = summarize(&planned, &job, scale, &mesh);
         *state.bricks.lock().unwrap() = Some(BricksState { job, k, mesh_mm: mesh, planned, model: None, scale });
         Ok(summary)
     }
@@ -277,11 +310,18 @@ fn preview_bytes(state: &AppState, opts: &ViewOptions) -> Result<Vec<u8>, String
         let mut tone: HashMap<u32, [u8; 3]> = HashMap::new();
         if opts.interior {
             let rgb = if job.palette.colors.is_empty() { INTERIOR_TONE } else { job.interior_color };
-            for p in &planned.interior {
+            let blocks_mode = job.mode == p3d::BrickMode::Blocks;
+            for (i, p) in planned.interior.iter().enumerate() {
                 for c in p.cells().filter(layer_ok) {
                     owner.insert(c, p.id);
                 }
-                tone.insert(p.id, if highlight.contains(&p.id) { HIGHLIGHT } else { rgb });
+                // De bloques: cada pieza con su color; sin paleta, tonos alternados para distinguirlas
+                let base = match p.color {
+                    Some(c) => c,
+                    None if blocks_mode => SHELL_TONES[i % SHELL_TONES.len()],
+                    None => rgb,
+                };
+                tone.insert(p.id, if highlight.contains(&p.id) { HIGHLIGHT } else { base });
             }
         }
         if opts.shell {
@@ -637,6 +677,44 @@ fn install_pieces(state: &AppState, pieces: Vec<p3d::LabeledPiece>) -> Subdivide
     *state.print3d_pieces_plain.lock().unwrap() = Some(pieces.clone());
     *state.print3d_pieces.lock().unwrap() = Some(pieces);
     SubdivideResultInfo { piece_count: infos.len(), pieces: infos }
+}
+
+/// Color (lineal, para el visor) de cada pieza de Fabricar cuando son las de un modelo de ladrillos con
+/// colores: `None` en las que no lo son. Así las vistas de piezas muestran el armado con sus colores reales
+pub(crate) fn fab_piece_colors(state: &AppState, pieces: &[p3d::LabeledPiece]) -> Vec<Option<[f32; 4]>> {
+    let lin = |c: u8| {
+        let v = c as f32 / 255.0;
+        if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    };
+    fab_piece_rgb(state, pieces).into_iter().map(|c| c.map(|c| [lin(c[0]), lin(c[1]), lin(c[2]), 1.0])).collect()
+}
+
+/// Lo mismo, en el color tal como se ve (para las imágenes del conector)
+pub(crate) fn fab_colors_impl(state: &AppState) -> Vec<Option<[u8; 3]>> {
+    let pieces = state.print3d_pieces.lock().unwrap().clone().unwrap_or_default();
+    fab_piece_rgb(state, &pieces)
+}
+
+fn fab_piece_rgb(state: &AppState, pieces: &[p3d::LabeledPiece]) -> Vec<Option<[u8; 3]>> {
+    let guard = state.bricks.lock().unwrap();
+    let Some(model) = guard.as_ref().and_then(|st| st.model.as_ref()) else { return vec![None; pieces.len()] };
+    let mut known: HashMap<u32, (String, Option<[u8; 3]>)> = HashMap::new();
+    for p in &model.interior {
+        known.insert(p.id, (p.shape.label(), p.color));
+    }
+    for p in &model.shell {
+        known.insert(p.id, ("cáscara".to_string(), p.color));
+    }
+    pieces
+        .iter()
+        .map(|p| {
+            let (id, rest) = p.label.split_once(' ')?;
+            let (kind, color) = known.get(&id.parse::<u32>().ok()?)?;
+            // la etiqueta es «número forma…»: si no coincide, estas piezas son de otra cosa
+            rest.starts_with(kind.as_str()).then_some(())?;
+            *color
+        })
+        .collect()
 }
 
 /// Graba el número de armado en una cara escondida de cada pieza de la cáscara (las estándar son
