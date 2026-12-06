@@ -175,6 +175,77 @@ Panel izquierdo en Preparar para imprimir, con pestañas:
   y juntas. Mezclar con ladrillos comprados para confirmar compatibilidad.
 - Modelo con voladizos y con dos colores.
 
+## Segunda etapa: modo «de bloques» (decidido 2026-12-05)
+
+Primera prueba real (un elefante de 18 botones por el conector): la cáscara a medida da
+pedazos chiquitos, piezas sueltas y partidas, y el resultado parece un modelo liso
+cortado, no algo armado con bloques. El usuario quiere lo contrario: **aproximar** el
+modelo con piezas de catálogo, con los botones a la vista, como un set de marca
+(referencia: `~/Descargas/Gonfoterio de bloques_ vistas de catálogo.png`). Tiene que
+servir para **vender un servicio**: resultado limpio, armable y repetible, no un prototipo.
+
+Regla nueva: el modo «de bloques» es el normal; la cáscara a medida pasa a ser la
+opción «forma exacta». Ninguna pieza más chica que una placa 1×1. Piezas especiales
+solo donde el usuario las marque.
+
+### B0 — Criterio de calidad (antes de programar)
+Qué se mide en cada modelo de prueba, para saber si está «para vender»:
+- 0 piezas sueltas, 0 partidas, 0 más chicas que una placa 1×1; todo trabado.
+- Parecido: distancia media y máxima entre el modelo y el armado, y vista de siluetas.
+- Armable: cada paso se puede poner con la mano, sin piezas que tapen el camino.
+- Imprimible sin soportes (o comprable: lista con piezas de catálogo conocidas).
+Banco de modelos: elefante, gonfoterio, un busto, un auto, una pieza técnica.
+
+### B1 — Borde con piezas de catálogo
+- La rejilla decide cada celda de borde por **cuánto la llena** el modelo (ya existe
+  `border_min_fill`): se llena con pieza estándar o se deja vacía. Sin cáscara.
+- El reparto trabado de L4 cubre también el borde (mismo algoritmo, una sola pasada).
+- Tamaño mínimo y limpieza: sin celdas aisladas, sin columnas de 1×1 colgando; lo fino
+  (cola, colmillos) se engrosa hasta 1 botón o se marca como pieza especial (B4).
+
+### B2 — Pendientes y curvas
+- Catálogo: pendientes 1×2, 2×2, 2×3, 2×4 (33° y 45°, normales e invertidas), curvas
+  (pendiente redondeada 1×2, 1×3, 2×2, 2×4), cuñas en planta, redondos 1×1 y 2×2,
+  baldosas. `BrickKind` ya tiene Slope, SlopeInverted, Round, Corner, Tile: faltan las
+  curvas y las cuñas, y sus mallas en `parts.rs`.
+- En el borde, se elige la pieza cuya cara inclinada sigue mejor la superficie del
+  modelo (normal media de la celda), respetando el trabado.
+- Baldosas arriba solo donde el usuario pida «liso»; por defecto botones a la vista.
+
+### B3 — Escala y detalle
+- Asistente de tamaño: muestra el modelo a 20, 30, 40, 60 botones con piezas, costo y
+  parecido, y recomienda el más chico que pasa el criterio de B0.
+- Rejilla más fina en vertical (ya es por placas) y medio botón de corrimiento donde
+  mejora la silueta (existe `best_offset`; llevarlo por zonas).
+
+### B4 — Piezas especiales marcadas
+- El usuario marca zonas (pintando o por objeto): «esta parte es una pieza especial»
+  (colmillos, cuernos, ojos). Sale como pieza a medida con botón o hueco estándar y
+  tamaño mínimo garantizado; el resto del modelo nunca lleva piezas a medida.
+
+### B5 — Color de verdad
+- Arreglar que el color del modelo llegue al reparto (hoy un PLY con colores sale de
+  un solo color) y que las piezas se vean con su color en el visor y en Fabricar.
+- Paleta de ladrillos comprables (nombres de color comunes) y placas por color reales.
+
+### B6 — Salida de producto
+- Instrucciones de armado en PDF como un set: portada, lista de piezas con dibujo,
+  un paso por página con las piezas nuevas resaltadas, sub-armados.
+- Lista de piezas exportable para comprar (formatos de las tiendas de piezas sueltas).
+- Render de catálogo (frente, lado, 3/4, arriba) con el motor de render de la app.
+
+### B7 — Partes y articulaciones
+- Separar el modelo en sub-armados (cabeza, patas, cuerpo) que se arman aparte.
+- Uniones móviles con piezas de catálogo (bisagra, rótula) entre sub-armados.
+- Botones de lado (placas con botones hacia afuera) para costados lisos: lo último,
+  es lo más difícil de automatizar.
+
+### B8 — Prueba real y ajuste
+- Imprimir y armar el banco de B0; corregir encajes y reglas con lo que salga.
+
+Orden: B0 → B1 → B5 → B2 → B3 → B6 → B4 → B7 → B8. Con B1 + B5 ya se ve el cambio;
+B2 es lo que lo hace verse profesional; B6 es lo que se entrega al cliente.
+
 ## Orden sugerido
 
 L0 → L1 → L2 (ya deja algo útil: ladrillos sueltos que encajan) → L3 → L4 →
