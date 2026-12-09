@@ -240,6 +240,12 @@ fn plan_blocks(mesh: &Mesh, surface: Option<&SurfaceColors>, job: &BrickJob) -> 
             layout = report;
         }
     }
+    if job.blocks.symmetric {
+        if let Some((pieces, report)) = symmetric_layout(&grid, &layout_cfg, &interior)? {
+            interior = pieces;
+            layout = report;
+        }
+    }
     // números definitivos para núcleos y pendientes
     let mut next = interior.iter().filter(|p| p.id < FIRST_TEMP).map(|p| p.id).max().unwrap_or(0);
     for p in interior.iter_mut().filter(|p| p.id >= FIRST_TEMP) {
@@ -304,6 +310,98 @@ fn plan_blocks(mesh: &Mesh, surface: Option<&SurfaceColors>, job: &BrickJob) -> 
         assembly_order(&interior, &plan)
     };
     Ok(BrickPlanned { grid, interior, layout, plan, cell_colors, piece_colors, order, stale, blocks, lumps })
+}
+
+/// Reparto igual a los dos lados del plano del medio (a lo ancho). Se conserva la mitad derecha, se
+/// copia reflejada a la izquierda y lo que cruza el medio sin ser simétrico se reparte de nuevo;
+/// lo que al final no calce se llena con placas parejas. `None` si la rejilla no es simétrica
+fn symmetric_layout(grid: &BrickGrid, cfg: &LayoutConfig, pieces: &[BrickPiece]) -> Result<Option<(Vec<BrickPiece>, LayoutReport)>> {
+    use super::types::{BrickKind, BrickShape};
+    // El medio: entre dos columnas o por el centro de una. `t` = suma de una columna y su reflejo + 1
+    let inside: Vec<CellPos> = grid.cells_in(CellState::Inside).collect();
+    let (Some(lo), Some(hi)) = (inside.iter().map(|c| c[0]).min(), inside.iter().map(|c| c[0]).max()) else { return Ok(None) };
+    let t = lo + hi + 1;
+    let set: HashSet<CellPos> = inside.iter().copied().collect();
+    // Donde un lado no tiene su reflejo (el hueco de un enganche, una pata corrida) el reparto queda libre
+    let paired = |p: &BrickPiece| p.cells().all(|c| set.contains(&[t - 1 - c[0], c[1], c[2]]));
+    const MIRROR: u32 = u32::MAX - 500_000;
+    let mirror = |p: &BrickPiece| -> Option<BrickPiece> {
+        let turns = match p.shape.kind {
+            BrickKind::Block | BrickKind::Tile | BrickKind::Round => p.turns,
+            // La pendiente apunta a lo largo de X con giro par: reflejada apunta al otro lado
+            BrickKind::Slope | BrickKind::SlopeInverted => if p.turns % 2 == 0 { (p.turns + 2) % 4 } else { p.turns },
+            BrickKind::Corner => return None,
+        };
+        Some(BrickPiece { cell: [t - p.cell[0] - p.footprint()[0] as i32, p.cell[1], p.cell[2]], turns, ..p.clone() })
+    };
+    let same = |a: &BrickPiece, b: &BrickPiece| a.shape == b.shape && a.cell == b.cell && (a.turns == b.turns || matches!(a.shape.kind, BrickKind::Block | BrickKind::Tile | BrickKind::Round) && a.footprint() == b.footprint());
+    let mut current = pieces.to_vec();
+    let mut serial = 0u32;
+    for round in 0..6 {
+        let mut keep: Vec<BrickPiece> = Vec::new();
+        for p in &current {
+            let Some(m) = mirror(p) else { continue };
+            if !paired(p) {
+                // toca una zona sin reflejo: se conserva tal cual si está entera en ella
+                if p.cells().all(|c| !set.contains(&[t - 1 - c[0], c[1], c[2]])) {
+                    keep.push(BrickPiece { locked: true, ..p.clone() });
+                }
+                continue;
+            }
+            if same(p, &m) {
+                keep.push(BrickPiece { locked: true, ..p.clone() });
+            } else if p.cell[0] > m.cell[0] && p.cell[0] * 2 >= t {
+                // entera a la derecha: va ella y su reflejo
+                serial += 1;
+                keep.push(BrickPiece { locked: true, ..p.clone() });
+                keep.push(BrickPiece { id: MIRROR + serial, locked: true, ..m });
+            }
+        }
+        let done = keep.len() == current.len() && current.iter().all(|p| mirror(p).is_some_and(|m| current.iter().any(|q| same(q, &m))));
+        if !done && round == 5 {
+            // Lo que sigue sin calzar y tiene reflejo: piezas parejas, las del medio cruzándolo
+            let mut taken: HashSet<CellPos> = keep.iter().flat_map(|p| p.cells().collect::<Vec<_>>()).collect();
+            let mut free: Vec<CellPos> = inside.iter().copied().filter(|c| !taken.contains(c) && c[0] * 2 >= t - 1 && set.contains(&[t - 1 - c[0], c[1], c[2]])).collect();
+            free.sort_by_key(|c| (c[1], c[2], c[0]));
+            for c in free {
+                if taken.contains(&c) {
+                    continue;
+                }
+                let across = (t % 2 == 0 && c[0] * 2 == t) || t - 1 - c[0] == c[0];
+                let (x0, wide) = if t % 2 == 0 && c[0] * 2 == t { (c[0] - 1, 2) } else { (c[0], 1) };
+                'fit: for h in [3u32, 1] {
+                    for n in [8u32, 6, 4, 3, 2, 1] {
+                        let piece = BrickPiece { id: 0, shape: BrickShape::block(wide, n, h), cell: [x0, c[1], c[2]], turns: 0, color: None, locked: true };
+                        let Some(m) = mirror(&piece) else { continue };
+                        let ok = |q: &BrickPiece| q.cells().all(|k| set.contains(&k) && !taken.contains(&k));
+                        if !ok(&piece) || !paired(&piece) || (!across && !ok(&m)) {
+                            continue;
+                        }
+                        serial += 1;
+                        taken.extend(piece.cells());
+                        keep.push(BrickPiece { id: MIRROR + serial, ..piece });
+                        if !across {
+                            serial += 1;
+                            taken.extend(m.cells());
+                            keep.push(BrickPiece { id: MIRROR + serial, ..m });
+                        }
+                        break 'fit;
+                    }
+                }
+            }
+        }
+        let mut next = cfg.clone();
+        next.locked = keep;
+        let (pieces, report) = layout_interior(grid, &next)?;
+        current = pieces;
+        if done || round == 5 {
+            for p in &mut current {
+                p.locked = false;
+            }
+            return Ok(Some((current, report)));
+        }
+    }
+    Ok(None)
 }
 
 /// Qué tan bueno quedó un armado de bloques: lo que se mira para decir «está para entregar»

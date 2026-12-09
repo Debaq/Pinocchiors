@@ -134,6 +134,84 @@ pub(crate) fn bricks_best_offset_impl(state: &AppState, system: BrickSystem, sca
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
+// MODELO MEZCLADO
+// ═══════════════════════════════════════════════════════════════════════════
+
+/// Una pieza especial como la manda la interfaz: medidas en mm del modelo como se ve (Z arriba)
+#[derive(Debug, Clone, Deserialize)]
+pub struct SpecialInput {
+    /// Cajas `[mínimo, máximo]`: la pieza es lo del modelo dentro de ellas
+    pub boxes: Vec<[[f64; 3]; 2]>,
+    /// Punto sobre la cara plana que toca el cuerpo
+    pub grip: [f64; 3],
+    /// El ladrillo de enganche sale hacia arriba (pata) o hacia abajo (cabeza)
+    pub up: bool,
+    /// Tamaño del ladrillo de enganche, en botones
+    #[serde(default)]
+    pub studs: Option<[u32; 2]>,
+}
+
+/// Lo que quedó de separar un modelo mezclado
+#[derive(Debug, Clone, Serialize)]
+pub struct MixedResult {
+    /// El cuerpo, para repartirlo en ladrillos (escala 1, con este corrimiento)
+    pub body: String,
+    pub offset: [f64; 2],
+    /// Las piezas especiales, cada una con su ladrillo de enganche
+    pub specials: Vec<String>,
+    pub sizes: Vec<[f64; 3]>,
+}
+
+/// Separa el modelo en cuerpo (para ladrillos) y piezas especiales con la forma real, y los
+/// guarda como STL en `folder`, ya del tamaño final
+pub(crate) fn bricks_mixed_split_impl(state: &AppState, job: p3d::BrickJob, scale: f64, specials: Vec<SpecialInput>, folder: String, symmetric: bool) -> Result<MixedResult, String> {
+    let (mesh, k) = scaled_mesh(state, scale)?;
+    // Como se ve (Z arriba) → interno (Y arriba), al tamaño final
+    let conv = |p: &[f64; 3]| [p[0] * scale, p[2] * scale, -p[1] * scale];
+    let list: Vec<p3d::SpecialSpec> = specials
+        .iter()
+        .map(|s| p3d::SpecialSpec {
+            boxes: s
+                .boxes
+                .iter()
+                .map(|b| {
+                    let (a, c) = (conv(&b[0]), conv(&b[1]));
+                    [std::array::from_fn(|i| a[i].min(c[i])), std::array::from_fn(|i| a[i].max(c[i]))]
+                })
+                .collect(),
+            grip: conv(&s.grip),
+            up: s.up,
+            studs: s.studs.unwrap_or([2, 2]),
+        })
+        .collect();
+    let split = p3d::mixed_split(&mesh, &job.grid.system, &job.fit, job.grid.offset, &list, symmetric).map_err(|e| e.to_string())?;
+    let dir = std::path::Path::new(&folder);
+    std::fs::create_dir_all(dir).map_err(|e| format!("No se pudo crear la carpeta: {e}"))?;
+    let save = |m: &Mesh, name: &str| -> Result<String, String> {
+        let mut unit = m.clone();
+        for v in &mut unit.vertices {
+            v.position *= 1.0 / k.max(1e-12);
+        }
+        let scene = {
+            let base = state.scene.lock().unwrap();
+            mesh_to_scene(&unit, name, base.as_ref())
+        };
+        let path = dir.join(format!("{name}.stl"));
+        converter_stl::export_stl(&scene, &path).map_err(|e| format!("Error exportando STL: {e:?}"))?;
+        Ok(path.to_string_lossy().into_owned())
+    };
+    let body = save(&split.body, "cuerpo")?;
+    let (mut paths, mut sizes) = (Vec::new(), Vec::new());
+    for (i, m) in split.specials.iter().enumerate() {
+        paths.push(save(m, &format!("especial_{}", i + 1))?);
+        let d = m.bounding_box();
+        let e = d.max - d.min;
+        sizes.push([e.x(), e.z(), e.y()]);
+    }
+    Ok(MixedResult { body, offset: split.offset, specials: paths, sizes })
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
 // VISTA PREVIA (PLAN)
 // ═══════════════════════════════════════════════════════════════════════════
 

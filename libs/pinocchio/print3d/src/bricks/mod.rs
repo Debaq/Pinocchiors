@@ -24,6 +24,7 @@ mod colors;
 mod engrave;
 mod fuse;
 mod layout;
+mod mixed;
 mod output;
 mod parts;
 mod pipeline;
@@ -43,6 +44,7 @@ pub use engrave::*;
 pub use fuse::*;
 #[allow(unused_imports)]
 pub use layout::*;
+pub use mixed::*;
 #[allow(unused_imports)]
 pub use output::*;
 #[allow(unused_imports)]

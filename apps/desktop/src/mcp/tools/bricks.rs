@@ -8,14 +8,14 @@
 use serde_json::{json, Map, Value};
 
 use super::cad::num;
-use super::mesh::{need_model, output_path};
+use super::mesh::{dims, need_model, output_path};
 use super::printers::saved;
 use super::{arg_bool, arg_str, Ctx, Effect, Fail, Output, Tool};
 use crate::calibrations::CalTarget;
-use crate::mcp::schema::{array, boolean, integer, number_in, object, one_of, string, Prop};
+use crate::mcp::schema::{array, boolean, integer, number_in, object, one_of, point, string, Prop};
 use pinocchio_print3d::{BrickFit, BrickJob, BrickSystem};
 
-pub const TOOLS: &[Tool] = &[SIZES, PLAN, BUILD, PARTS, PARTS_CSV, STEPS, BOOKLET, PLATES, FIT_STRIP, FIT_SAVE, PIECE_OPEN, PIECE_RETURN, PIECE_RELEASE];
+pub const TOOLS: &[Tool] = &[SIZES, PLAN, MIXED, BUILD, PARTS, PARTS_CSV, STEPS, BOOKLET, PLATES, FIT_STRIP, FIT_SAVE, PIECE_OPEN, PIECE_RETURN, PIECE_RELEASE];
 
 const PLAN_FIRST: &str = "run `print_bricks_plan` first (it splits the active model into bricks)";
 
@@ -111,7 +111,7 @@ fn make_job(args: &Value) -> Result<Value, Fail> {
     if arg_bool(args, "colors") == Some(true) && job["palette"]["colors"].as_array().is_none_or(Vec::is_empty) {
         job["palette"] = serde_json::to_value(pinocchio_print3d::BrickPalette::basic()).map_err(|e| Fail::new(e.to_string()))?;
     }
-    for key in ["slopes", "bricks_only", "core", "fuse_studs", "side_look"] {
+    for key in ["slopes", "bricks_only", "core", "fuse_studs", "side_look", "symmetric"] {
         if let Some(v) = args.get(key) {
             set(&mut job, &["blocks", key], v.clone());
         }
@@ -165,6 +165,7 @@ glue them) and `blocked` ones (cannot drop straight down), stability and notes. 
             ("bricks_only", boolean("Blocks: full-height bricks only, the shape snaps to brick floors and plates are used only to interlock; far fewer pieces (default true)"), false),
             ("core", boolean("Blocks: fill the hidden middle with a few big own pieces (cores, printed) instead of many bricks (default true)"), false),
             ("fuse_studs", integer("Blocks: join neighbouring same-color bricks into big printed pieces up to this many studs wide (default 16; 0 = every brick is its own piece). Each joined piece prints flat, without supports, and still snaps on studs", 0), false),
+            ("symmetric", boolean("Blocks: the same bricks on both sides of the middle plane across the width (X); needs a symmetric model and grid (default false)"), false),
             ("side_look", boolean("Blocks: joined pieces get decorative studs and seam lines on their sides, like plates built sideways (default true)"), false),
             ("height_plates", integer("Final height in plates (3 plates = 1 brick)", 1), false),
             ("height_mm", number_in("Final height in mm", 1.0, 5000.0), false),
@@ -398,6 +399,64 @@ fn parts(ctx: &Ctx, args: &Value) -> Result<Output, Fail> {
         data["csv"] = json!(csv_text(ctx)?);
     }
     Ok(Output::new(lines.join("\n"), data))
+}
+
+const MIXED: Tool = Tool {
+    name: "print_mixed_split",
+    title: "Split a model into a brick body and special pieces",
+    description: "For a mixed model: a body built from standard bricks plus special pieces with the real shape (a head, \
+the legs). Each special piece is what lies inside its `boxes` ([[x, y, z] min, [x, y, z] max] in mm of the model as \
+shown, Z up; use big numbers for an open side); the box faces snap to the brick grid. A standard brick is welded to \
+the piece at `grip` (a point on its flat face against the body) and goes into the body, `up: true` for a piece under \
+the body (a leg) and `up: false` for one resting on it (a head); `studs` is that brick's size (default [2, 2]). Give the \
+final size like `print_bricks_plan` (`width_studs`, `height_plates`, `height_mm` or `scale`). Writes `cuerpo.stl` and \
+`especial_N.stl` to `folder`, already at the final size. Then import `cuerpo.stl` and run `print_bricks_plan` with \
+`scale: 1` and the `offset` this reports.",
+    input: || {
+        object(&[
+            ("folder", string("Absolute path of the folder for the STL files"), true),
+            (
+                "specials",
+                array(
+                    "Special pieces",
+                    object(&[
+                        ("boxes", array("Boxes [[min], [max]]", array("min and max corner", point("[x, y, z] mm", 3))), true),
+                        ("grip", point("Point on the flat face against the body [x, y, z] mm", 3), true),
+                        ("up", boolean("The welded brick goes up into the body (true) or down into it (false)"), true),
+                        ("studs", array("Welded brick size [x, y] in studs (default [2, 2])", integer("Studs", 1)), false),
+                    ]),
+                ),
+                true,
+            ),
+            ("symmetric", boolean("Make the body the same on both sides of the X = 0 plane, grid centred on it (default false)"), false),
+            ("height_plates", integer("Model height in plates", 1), false),
+            ("height_mm", number_in("Model height in mm", 1.0, 100000.0), false),
+            ("width_studs", integer("Model width in studs (the larger of X and Y)", 1), false),
+            ("scale", number_in("Factor over the model's current size (default 1)", 0.001, 1000.0), false),
+            ("size", one_of("Brick size (default standard)", &["standard", "double"]), false),
+        ])
+    },
+    effect: Effect::Write,
+    run: mixed,
+};
+
+fn mixed(ctx: &Ctx, args: &Value) -> Result<Output, Fail> {
+    need_model(ctx)?;
+    let mut job = make_job(args)?;
+    let sys = job["grid"]["system"].clone();
+    let mut scale = args["scale"].as_f64().unwrap_or(1.0);
+    if let Some(t) = target(args)? {
+        scale = ctx.call("bricks_fit_scale", json!({ "system": sys, "target": t }))?.as_f64().unwrap_or(1.0);
+    }
+    let o = ctx.call("bricks_best_offset", json!({ "system": sys, "scale": scale }))?;
+    set(&mut job, &["grid", "offset"], o);
+    let folder = args["folder"].as_str().ok_or_else(|| Fail::new("`folder` is required"))?;
+    let r = ctx.call("bricks_mixed_split", json!({ "job": job, "scale": scale, "specials": args["specials"], "folder": folder, "symmetric": arg_bool(args, "symmetric").unwrap_or(false) }))?;
+    let mut lines = vec![format!("Body: {} (plan it with scale 1 and offset {}).", r["body"].as_str().unwrap_or(""), r["offset"])];
+    for (p, d) in r["specials"].as_array().into_iter().flatten().zip(r["sizes"].as_array().into_iter().flatten()) {
+        lines.push(format!("  {}: {}", p.as_str().unwrap_or(""), dims(d)));
+    }
+    Ok(Output::new(lines.join("\n"), r))
 }
 
 const PARTS_CSV: Tool = Tool {

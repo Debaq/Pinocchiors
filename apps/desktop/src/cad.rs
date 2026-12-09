@@ -5410,6 +5410,7 @@ pub mod bridge {
             "bricks_best_offset" => ok(crate::bricks::bricks_best_offset_impl(state, arg(args, "system")?, arg(args, "scale")?)?),
             "bricks_plan" => ok(crate::bricks::bricks_plan_impl(state, arg(args, "job")?, arg(args, "scale")?)?),
             "bricks_build" => ok(crate::bricks::bricks_build_impl(state)?),
+            "bricks_mixed_split" => ok(crate::bricks::bricks_mixed_split_impl(state, arg(args, "job")?, arg(args, "scale")?, arg(args, "specials")?, arg(args, "folder")?, args.get("symmetric").and_then(|v| v.as_bool()).unwrap_or(false))?),
             "bricks_open_piece" => ok(crate::bricks::bricks_open_piece_impl(state, arg(args, "id")?, arg(args, "known")?)?),
             "bricks_fix_piece" => ok(crate::bricks::bricks_fix_piece_impl(state, arg(args, "id")?, arg(args, "tab")?)?),
             "bricks_release_piece" => ok(crate::bricks::bricks_release_piece_impl(state, arg(args, "id")?)?),

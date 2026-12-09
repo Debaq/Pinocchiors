@@ -944,7 +944,7 @@ pub fn assembly_order(interior: &[BrickPiece], plan: &ShellPlan) -> Vec<u32> {
 // FORMA DE LAS PIEZAS
 // ═══════════════════════════════════════════════════════════════════════════
 
-fn to_manifold(mesh: &Mesh) -> Result<Manifold> {
+pub(super) fn to_manifold(mesh: &Mesh) -> Result<Manifold> {
     let (pos, idx) = triangles(mesh);
     let gl = MeshGL64 { num_prop: 3, vert_properties: pos.iter().flat_map(|v| [v.x(), v.y(), v.z()]).collect(), tri_verts: idx.iter().flatten().map(|&i| i as u64).collect(), ..Default::default() };
     let strict = Manifold::from_mesh_gl64(&gl);

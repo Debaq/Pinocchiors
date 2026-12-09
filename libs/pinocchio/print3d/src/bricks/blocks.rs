@@ -48,11 +48,14 @@ pub struct BlocksConfig {
     /// Los costados de las piezas unidas llevan botones de adorno y líneas de junta, como placas
     /// puestas de lado
     pub side_look: bool,
+    /// El reparto de piezas queda igual a los dos lados del plano del medio (a lo ancho, X). Solo
+    /// sirve si el modelo y la rejilla ya son simétricos; si no, se reparte normal
+    pub symmetric: bool,
 }
 
 impl Default for BlocksConfig {
     fn default() -> Self {
-        Self { min_fill: 0.5, thin_fill: 0.18, min_group: 6, slopes: true, bricks_only: true, core: true, fuse_studs: 16, side_look: true }
+        Self { min_fill: 0.5, thin_fill: 0.18, min_group: 6, slopes: true, bricks_only: true, core: true, fuse_studs: 16, side_look: true, symmetric: false }
     }
 }
 
