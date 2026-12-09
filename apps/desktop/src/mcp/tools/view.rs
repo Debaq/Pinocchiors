@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use super::cad::{direction, find_tab, num, tab_prop, vec3};
 use super::{arg_str, Ctx, Effect, Fail, Output, Tool};
 use crate::mcp::render::{self, Camera, Labels, Options};
-use crate::mcp::schema::{any_object, array, boolean, integer, number_in, object, one_of};
+use crate::mcp::schema::{any_object, array, boolean, integer, number_in, object, one_of, string};
 
 pub const TOOLS: &[Tool] = &[VIEW, MEASURE, VIEWER];
 
@@ -34,6 +34,7 @@ drawn, no numbers) and `show: \"pieces\"` the pieces from `print_cut`, each in i
             ("labels", one_of("Numbers to print on the image (default faces)", &["faces", "edges", "none"]), false),
             ("highlight_faces", array("Face numbers to paint orange", integer("face", 0)), false),
             ("highlight_edges", array("Edge numbers to draw thick orange", integer("edge", 0)), false),
+            ("with", array("With `show: model` or `pieces`: binary STL files (mm, Z up) drawn together with it, each in one colour", string("Absolute path")), false),
             ("width", integer("Image width in pixels (default 800, max 1600)", 160), false),
             ("height", integer("Image height in pixels (default 600, max 1200)", 120), false),
         ])
@@ -130,10 +131,34 @@ fn image_size(args: &Value) -> (u32, u32) {
 fn view_mesh(ctx: &Ctx, args: &Value, what: &str) -> Result<Output, Fail> {
     super::mesh::need_model(ctx)?;
     let bytes = ctx.call_bytes("mcp_model_mesh", json!({ "what": what })).map_err(|e| if what == "pieces" { e.hint("cut the model first with `print_cut`") } else { e })?;
-    let mesh = render::decode_cad_mesh(&bytes, 1.0).map_err(Fail::new)?;
+    let mut mesh = render::decode_cad_mesh(&bytes, 1.0).map_err(Fail::new)?;
     let (camera, view_name) = camera(args)?;
     let (width, height) = image_size(args);
-    let pieces = mesh.triangle_face.iter().max().map_or(0, |m| m + 1);
+    let mut pieces = mesh.triangle_face.iter().max().map_or(0, |m| m + 1);
+    // Otras piezas que se dibujan junto (STL binario, mm, Z arriba), cada una de un color
+    for path in args["with"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        let data = std::fs::read(path).map_err(|e| Fail::new(format!("{path}: {e}")))?;
+        let count = data.get(80..84).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize).unwrap_or(0);
+        if data.len() < 84 + count * 50 {
+            return Err(Fail::new(format!("{path}: not a binary STL")));
+        }
+        for t in 0..count {
+            let at = 84 + t * 50;
+            let num = |k: usize| f32::from_le_bytes([data[at + k * 4], data[at + k * 4 + 1], data[at + k * 4 + 2], data[at + k * 4 + 3]]);
+            let v: [[f32; 3]; 3] = std::array::from_fn(|c| [num(3 + c * 3), num(4 + c * 3), num(5 + c * 3)]);
+            let (a, b) = (std::array::from_fn::<f32, 3, _>(|k| v[1][k] - v[0][k]), std::array::from_fn::<f32, 3, _>(|k| v[2][k] - v[0][k]));
+            let n = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+            let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-12);
+            let base = mesh.positions.len() as u32;
+            for c in v {
+                mesh.positions.push(c);
+                mesh.normals.push([n[0] / l, n[1] / l, n[2] / l]);
+            }
+            mesh.triangles.push([base, base + 1, base + 2]);
+            mesh.triangle_face.push(pieces);
+        }
+        pieces += 1;
+    }
     let opts = Options {
         width,
         height,
