@@ -105,7 +105,9 @@ this angle). `in_place`: print it already assembled as one piece (standing, Z up
 so no supports go inside, at least 0.4 mm clearance) instead of snap-together pieces. `inlays`: parts that lie against the body and cannot be cut \
 with a band (an ear flat on the head, a patch of another colour): each has an `outline` (points around it, seen from \
 the front) and a `direction` pointing out of the model; it comes off as its own piece that drops into a pocket and \
-holds with two pegs. Clearances come from the \
+holds with two pegs. With `moves_with` (a joint number, from 1) it is set aside before the joints are cut, so it does \
+not get in their way, and plugs into that joint's moving piece, with room left in the others (ears that hang over \
+the shoulder and go on the head: cut the neck behind them); `welded: true` leaves it as part of that piece. Clearances come from the \
 printer and material. Replaces the current pieces. Example: {\"joints\": \
 [{\"point\": [10, 5, 30], \"direction\": [0, 0, -1], \"kind\": \"ball\"}, {\"point\": [10, 5, 15], \
 \"direction\": [0, 0, -1], \"kind\": \"hinge\", \"one_way\": true, \"stop\": 120}]}.",
@@ -138,6 +140,8 @@ printer and material. Replaces the current pieces. Example: {\"joints\": \
                         ("direction", point("Outwards from the model: the way the piece goes in and out [x, y, z]", 3), true),
                         ("depth", number_in("How deep the pocket goes below the outline, mm (default 2)", 0.0, 500.0), false),
                         ("peg", number_in("Peg diameter in mm (default 4; 0 = no pegs)", 0.0, 50.0), false),
+                        ("moves_with", number_in("Joint number (from 1; 0 = the body): the piece plugs into that joint's moving piece, even where it hangs over others", 0.0, 500.0), false),
+                        ("welded", boolean("With `moves_with`: stays welded to that piece instead of coming off (default false)"), false),
                     ]),
                 ),
                 false,
@@ -167,7 +171,7 @@ fn articulate(ctx: &Ctx, args: &Value) -> Result<Output, Fail> {
         let (Some(outline), Some(out)) = (outline.filter(|o| o.len() >= 3), scene(&n["direction"], 1.0)) else {
             return Err(Fail::new(format!("inlay {}: needs `outline` (3 or more [x, y, z] points) and `direction` [x, y, z]", i + 1)));
         };
-        inlays.push(json!({ "outline": outline, "outward": out, "depth_mm": n["depth"].as_f64().unwrap_or(2.0), "peg_mm": n["peg"].as_f64().unwrap_or(4.0) }));
+        inlays.push(json!({ "outline": outline, "outward": out, "depth_mm": n["depth"].as_f64().unwrap_or(2.0), "peg_mm": n["peg"].as_f64().unwrap_or(4.0), "moves_with": n["moves_with"].as_f64().map(|x| x as u64), "welded": n["welded"].as_bool().unwrap_or(false) }));
     }
     if list.is_empty() && inlays.is_empty() {
         return Err(Fail::new("no joints given").hint("pass `joints`: [{\"point\": [x, y, z], \"direction\": [x, y, z]}]"));

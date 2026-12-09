@@ -211,6 +211,13 @@ pub struct InlayInput {
     /// Diámetro de los pernos (mm; 0 = sin pernos)
     #[serde(default)]
     pub peg_mm: f64,
+    /// Va en la pieza de esta articulación (número desde 1) aunque caiga sobre otras: se aparta
+    /// antes de cortar para no estorbar el corte
+    #[serde(default)]
+    pub moves_with: Option<usize>,
+    /// Con `moves_with`: queda soldada a esa pieza en vez de salir como pieza encajada
+    #[serde(default)]
+    pub welded: bool,
 }
 
 impl InlayInput {
@@ -290,9 +297,42 @@ pub(crate) fn articulated_apply_impl(state: &AppState, joints: &[JointInput], in
             (band, params)
         })
         .collect();
+    // Partes pegadas que se mueven con otra pieza (orejas que van con la cabeza): salen del
+    // modelo antes de cortar, para que no estorben el corte, y después se sueldan a su pieza
+    let mut mesh = mesh;
+    let mut flaps: Vec<(usize, p3d::Inlay, pinocchio_mesh::Mesh, bool)> = Vec::new();
+    for (i, input) in inlays.iter().enumerate() {
+        let Some(joint) = input.moves_with else { continue };
+        // 0 = el cuerpo (la pieza de la que cuelgan las demás)
+        if joint > joints.len() {
+            return Err(format!("Parte pegada {}: no existe la articulación {joint}", i + 1));
+        }
+        let inlay = input.to_print(k);
+        let (rest, flap) = p3d::flap_split(&mesh, &inlay).map_err(|e| format!("Parte pegada {}: {e}", i + 1))?;
+        mesh = rest;
+        flaps.push((joint, inlay, flap, input.welded));
+    }
     let mut built = p3d::build_joints(&mesh, &list).map_err(|(i, e)| format!("Articulación {}: {e}", i + 1))?;
+    let mut loose = Vec::new();
+    for (n, (joint, inlay, flap, welded)) in flaps.iter().enumerate() {
+        // Paso libre en las demás piezas: bastante más que la holgura, porque la parte gira encima
+        let gap = (clearance * 3.0).max(1.0);
+        for (j, part) in built.parts.iter_mut().enumerate() {
+            *part = if j == *joint { p3d::flap_join(part, flap) } else { p3d::flap_clear(part, inlay, gap) }.map_err(|e| format!("Parte pegada {}: {e}", n + 1))?;
+        }
+        // Entera otra vez en su pieza: de ahí sale como pieza encajada, con su rebaje y sus pernos
+        if !welded {
+            let cut = p3d::inlay_cut(&built.parts[*joint], inlay, clearance).map_err(|e| format!("Pieza encajada {}: {e}", n + 1))?;
+            built.parts[*joint] = cut.body;
+            loose.push(cut.piece);
+        }
+    }
+    built.parts.extend(loose);
     // Piezas encajadas (orejas, parches): cada una sale de la parte donde más material toma
     for (i, inlay) in inlays.iter().enumerate() {
+        if inlay.moves_with.is_some() {
+            continue;
+        }
         let inlay = inlay.to_print(k);
         let mut best: Option<(usize, p3d::InlayCut)> = None;
         let mut why = None;

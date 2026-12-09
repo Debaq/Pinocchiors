@@ -233,6 +233,65 @@ fn inlay_cut_at(mesh: &Mesh, inlay: &Inlay, clearance: Real) -> Result<InlayCut,
     Ok(InlayCut { body: from_manifold(&body), piece: from_manifold(&piece), volume })
 }
 
+/// Marco de una pieza encajada: origen, ejes, contorno convexo y altura del piso
+fn frame(inlay: &Inlay) -> Result<(Vector3, Vector3, Vector3, Vector3, Vec<P2>, Real), MechanismError> {
+    let fail = |m: &str| MechanismError::Boolean { message: m.to_string() };
+    let w = Vector3::new(inlay.outward[0], inlay.outward[1], inlay.outward[2]).try_normalize().ok_or_else(|| fail("la pieza encajada no tiene dirección"))?;
+    let (u, v) = plane_basis(w);
+    let v = if u.cross(&v).dot(&w) < 0.0 { v * -1.0 } else { v };
+    let pts: Vec<Vector3> = inlay.outline.iter().map(|p| Vector3::new(p[0], p[1], p[2])).collect();
+    if pts.len() < 3 {
+        return Err(fail("el contorno de la pieza encajada necesita al menos 3 puntos"));
+    }
+    let o = pts[0];
+    let low = pts.iter().map(|p| (*p - o).dot(&w)).fold(Real::MAX, Real::min);
+    let poly = hull(pts.iter().map(|p| [(*p - o).dot(&u), (*p - o).dot(&v)]).collect());
+    if poly.len() < 3 {
+        return Err(fail("el contorno de la pieza encajada no encierra área"));
+    }
+    Ok((o, u, v, w, poly, low - inlay.depth.max(0.0)))
+}
+
+/// Parte pegada que se mueve con otra pieza (una oreja que cae sobre el hombro y va con la
+/// cabeza): se saca del modelo antes de cortar las articulaciones, para que no las estorbe.
+/// Devuelve el modelo sin ella y la parte
+pub fn flap_split(mesh: &Mesh, inlay: &Inlay) -> Result<(Mesh, Mesh), MechanismError> {
+    let fail = |m: &str| MechanismError::Boolean { message: m.to_string() };
+    let (o, u, v, w, poly, floor) = frame(inlay)?;
+    let reach = mesh.vertices.iter().map(|x| (x.position - o).dot(&w)).fold(floor + 1.0, Real::max) + 1.0;
+    let solid = to_manifold(mesh)?;
+    // Un pelo más grande que el hueco: al volver a unirla se traslapa y queda soldada
+    let flap = check(solid.intersection(&prism(&grow(&poly, 0.05), o, u, v, w, floor - 0.05, reach)))?;
+    if flap.volume().abs() < 1.0 {
+        return Err(fail("ahí no hay nada del modelo para la parte pegada"));
+    }
+    let rest = check(solid.difference(&prism(&poly, o, u, v, w, floor, reach)))?;
+    let rest = largest(&rest).ok_or_else(|| fail("la parte pegada se llevó todo el modelo"))?;
+    Ok((from_manifold(&rest), from_manifold(&flap)))
+}
+
+/// Suelda la parte pegada a la pieza con la que se mueve. Lo que no queda unido se bota; si es
+/// casi todo, la parte no tocaba esa pieza
+pub fn flap_join(part: &Mesh, flap: &Mesh) -> Result<Mesh, MechanismError> {
+    let fail = |m: &str| MechanismError::Boolean { message: m.to_string() };
+    let (a, b) = (to_manifold(part)?, to_manifold(flap)?);
+    let all = check(a.union(&b))?;
+    let one = largest(&all).ok_or_else(|| fail("la parte pegada quedó vacía"))?;
+    if one.volume().abs() < a.volume().abs() + 0.5 * b.volume().abs() {
+        return Err(fail("la parte pegada no toca la pieza con la que se mueve: hazla más honda"));
+    }
+    Ok(from_manifold(&one))
+}
+
+/// Deja en otra pieza el espacio (`gap` mm) para que la parte pegada pase por encima sin rozar
+pub fn flap_clear(part: &Mesh, inlay: &Inlay, gap: Real) -> Result<Mesh, MechanismError> {
+    let (o, u, v, w, poly, floor) = frame(inlay)?;
+    let reach = part.vertices.iter().map(|x| (x.position - o).dot(&w)).fold(floor + 1.0, Real::max) + 1.0;
+    let solid = to_manifold(part)?;
+    let cut = check(solid.difference(&prism(&grow(&poly, gap.max(0.0)), o, u, v, w, floor - gap.max(0.0), reach)))?;
+    Ok(largest(&cut).map(|m| from_manifold(&m)).unwrap_or_else(|| part.clone()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -274,6 +333,22 @@ mod tests {
         let m = to_manifold(&cut.piece).unwrap();
         assert_eq!(m.decompose().len(), 1, "la pieza sale entera");
         assert!(cut.volume > 20.0 * 20.0 * 3.0 + 24.0 * 24.0 * 1.0, "lleva base: {}", cut.volume);
+    }
+
+    #[test]
+    fn a_flap_leaves_the_model_and_welds_back() {
+        let block = to_manifold(&cube([0.0; 3], [40.0, 40.0, 20.0])).unwrap();
+        let flap = to_manifold(&cube([10.0, 10.0, 19.0], [30.0, 30.0, 26.0])).unwrap();
+        let model = from_manifold(&block.union(&flap));
+        let whole = crate::compute_volume(&model).abs();
+        let inlay = Inlay { outline: vec![[8.0, 8.0, 20.0], [32.0, 8.0, 20.0], [32.0, 32.0, 20.0], [8.0, 32.0, 20.0]], outward: [0.0, 0.0, 1.0], depth: 2.0, peg: 0.0 };
+        let (rest, part) = flap_split(&model, &inlay).unwrap();
+        assert!(crate::compute_volume(&rest).abs() < whole - 20.0 * 20.0 * 6.0);
+        let back = flap_join(&rest, &part).unwrap();
+        assert!((crate::compute_volume(&back).abs() - whole).abs() < 1.0, "vuelve entero");
+        // A otra pieza le deja el paso libre
+        let cleared = flap_clear(&rest, &inlay, 1.0).unwrap();
+        assert!(crate::compute_volume(&cleared).abs() < crate::compute_volume(&rest).abs() - 100.0);
     }
 
     #[test]
