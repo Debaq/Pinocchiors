@@ -1,7 +1,7 @@
 import { matchesOutliner, outlinerQuery } from "../../lib/outlinerFilter";
 import { Component, For, Index, Match, Show, Switch, createEffect, createMemo, createResource, createSignal, on, onCleanup, untrack, type JSX } from "solid-js";
 import { invoke } from "@tauri-apps/api/core";
-import { save } from "../../lib/files";
+import { save, releaseButtonFocus } from "../../lib/files";
 import { clsx } from "clsx";
 import {
   BASE_PLANES,
@@ -10918,7 +10918,13 @@ function pickFile(accept: string, as: "text" | "data" | "bytes"): Promise<{ name
       else if (as === "bytes") r.readAsArrayBuffer(f);
       else r.readAsDataURL(f);
     };
+    // Cancelado: el campo no queda colgado en la página ni la promesa sin responder
+    input.oncancel = () => {
+      input.remove();
+      resolve(undefined);
+    };
     document.body.appendChild(input);
+    releaseButtonFocus();
     input.click();
   });
 }

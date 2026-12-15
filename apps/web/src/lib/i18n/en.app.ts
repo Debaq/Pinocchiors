@@ -876,6 +876,7 @@ export const en_app: Catalog = {
   // ── Android: archivos del teléfono y proyectos dentro de la app (lib/files.ts, AppProjectsDialog) ──
   "En el teléfono los archivos quedan dentro de la app": "On the phone, files stay inside the app",
   "No se pudo abrir el archivo: {e}": "Could not open the file: {e}",
+  "Ya hay una ventana de archivos abierta: ciérrala primero": "A file window is already open: close it first",
   "archivo": "file",
   "No se pudo guardar el archivo: {e}": "Could not save the file: {e}",
   "Guardado en el teléfono: {name}": "Saved on the phone: {name}",

@@ -45,8 +45,42 @@ export function setExportChooser(fn: (name: string) => Promise<ExportChoice>) {
 
 let batches = 0;
 
+/**
+ * El botón que abrió la ventana de archivos suelta el foco: si lo conserva,
+ * un Espacio o un Enter de más tarde lo aprieta de nuevo y la ventana aparece sola.
+ */
+export function releaseButtonFocus() {
+  if (typeof document === "undefined") return;
+  const el = document.activeElement;
+  if (el instanceof HTMLElement && el.closest("button, [role=button], [role=menuitem]")) el.blur();
+}
+
+/**
+ * Una sola ventana de archivos a la vez. La del sistema no bloquea la ventana
+ * de la app: un segundo clic, o el atajo repetido, abría otra debajo, que
+ * aparecía al cerrar la primera. El pedido de más se toma como cancelado.
+ */
+let choosing = false;
+async function oneAtATime<T>(none: T, run: () => Promise<T>): Promise<T> {
+  if (choosing) {
+    notify(t("Ya hay una ventana de archivos abierta: ciérrala primero"));
+    return none;
+  }
+  choosing = true;
+  releaseButtonFocus();
+  try {
+    return await run();
+  } finally {
+    choosing = false;
+  }
+}
+
 /** Como `open` del diálogo; en Android trae copias de lo elegido */
-export async function open<T extends OpenDialogOptions>(options?: T): Promise<OpenDialogReturn<T>> {
+export function open<T extends OpenDialogOptions>(options?: T): Promise<OpenDialogReturn<T>> {
+  return oneAtATime(null as OpenDialogReturn<T>, () => openDialog(options));
+}
+
+async function openDialog<T extends OpenDialogOptions>(options?: T): Promise<OpenDialogReturn<T>> {
   if (!IS_ANDROID) return dialogOpen(options);
   const result = (value: string[] | null) =>
     (value === null || value.length === 0 ? null : options?.multiple ? value : value[0]) as OpenDialogReturn<T>;
@@ -117,7 +151,11 @@ export function exportName(options?: SaveDialogOptions): string {
 }
 
 /** Como `save` del diálogo; en Android, «Guardar en…» del teléfono o «Compartir» */
-export async function save(options?: SaveDialogOptions): Promise<string | null> {
+export function save(options?: SaveDialogOptions): Promise<string | null> {
+  return oneAtATime<string | null>(null, () => saveDialog(options));
+}
+
+async function saveDialog(options?: SaveDialogOptions): Promise<string | null> {
   if (!IS_ANDROID) return dialogSave(options);
   try {
     const name = exportName(options);

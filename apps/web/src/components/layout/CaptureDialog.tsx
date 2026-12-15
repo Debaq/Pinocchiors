@@ -5,6 +5,7 @@ import { captureMotion, type CaptureMotion } from "../../lib/capture";
 import type { LiveCapture } from "../../lib/captureRunner";
 import { locale, t } from "../../lib/i18n";
 import { IS_ANDROID } from "../../lib/platform";
+import { releaseButtonFocus } from "../../lib/files";
 
 /** Uniones que se dibujan sobre la vista previa (índices de MediaPipe Pose) */
 const BONES: [number, number][] = [
@@ -25,6 +26,7 @@ const pickFile = (accept: string) =>
     input.accept = accept;
     input.onchange = () => resolve(input.files?.[0] ?? null);
     input.oncancel = () => resolve(null);
+    releaseButtonFocus();
     input.click();
   });
 

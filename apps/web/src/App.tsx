@@ -27,7 +27,7 @@ import { finishSurvey, planForProject, planRevision, restorePlan, survey } from 
 import { TuneWizard, type ChatPicture } from "./components/layout/TuneWizard";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { open, save, setFileNotifier, setExportChooser, onAndroidExport, saveCopyToPhone, shareFromApp, appProjectPath, takeOpenedFiles } from "./lib/files";
+import { open, save, releaseButtonFocus, setFileNotifier, setExportChooser, onAndroidExport, saveCopyToPhone, shareFromApp, appProjectPath, takeOpenedFiles } from "./lib/files";
 import { AppProjectsDialog } from "./components/layout/AppProjectsDialog";
 import { Header, StatusBar, Viewport, ViewportHeader, Toolbar, ProgressOverlay, Timeline, type TimelineRow } from "./components/layout";
 import type { OnionSettings, TimelineMode, TimelineTool } from "./components/layout/Timeline";
@@ -9747,6 +9747,7 @@ export const App: Component = () => {
         resolve(file ? { name: file.name, text: await file.text() } : null);
       };
       input.oncancel = () => resolve(null);
+      releaseButtonFocus();
       input.click();
     });
 
