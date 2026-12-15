@@ -16,7 +16,7 @@ fn box_doc(dx: f64) -> Document {
 /// Un diseño de antes, con un STEP importado (bytes) y un ensamble adentro
 fn legacy_doc() -> Document {
     let mut doc = box_doc(10.0);
-    doc.add(FeatureKind::Import { format: ImportFormat::Step, data: vec![0, 1, 2, 255], op: BodyOp::Cut });
+    doc.add(FeatureKind::Import { format: ImportFormat::Step, data: vec![0, 1, 2, 255], op: BodyOp::Cut, names: vec![] });
     doc.parameters.push(Parameter { name: "largo".into(), expr: "10".into() });
     let part = PartId { feature: doc.features[0].id, index: 0 };
     doc.assembly = Some(Assembly {

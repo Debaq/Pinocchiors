@@ -3313,7 +3313,7 @@ impl Ctx<'_> {
                 }
                 Ok(())
             }
-            FeatureKind::Import { format: ImportFormat::Mesh, data, op } => {
+            FeatureKind::Import { format: ImportFormat::Mesh, data, op, .. } => {
                 use std::hash::{Hash, Hasher};
                 let (vertices, triangles) = crate::feature::read_mesh_import(data)?;
                 let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -3326,7 +3326,7 @@ impl Ctx<'_> {
                 // Sigue como malla: sus booleanas, por triángulos
                 self.apply_mesh(f.id, tool, Some(mesh.data.clone()), *op)
             }
-            FeatureKind::Import { format, data, op } => {
+            FeatureKind::Import { format, data, op, .. } => {
                 let tool = match format {
                     ImportFormat::Mesh => unreachable!("arriba"),
                     ImportFormat::Step => Shape::from_step(data),
@@ -3347,6 +3347,19 @@ impl Ctx<'_> {
                 let tags = (0..tool.face_count()).map(|i| vec![tag(f.id, format!("cara:{i}"))]).collect();
                 let tool = Tagged { shape: tool, tags };
                 self.ev.tools.insert(f.id, (tool.clone(), *op));
+                // Un ensamble (varios sólidos) que no se une a nada: una pieza por sólido
+                let alone = match op {
+                    BodyOp::New => true,
+                    BodyOp::Join => self.targets(&tool.shape)?.is_empty(),
+                    _ => false,
+                };
+                if alone && let Some(pieces) = split_solids(&tool) {
+                    for p in pieces {
+                        self.new_part(f.id, p);
+                    }
+                    self.sync();
+                    return Ok(());
+                }
                 self.apply(f.id, tool, *op)
             }
             FeatureKind::Derived(d) => {
@@ -6556,6 +6569,23 @@ fn wrap_regions(
         loops.push((outer, holes));
     }
     Ok((loops, flat.stretch))
+}
+
+/// Cada sólido de la forma con los nombres de sus caras (los mismos que en la
+/// forma entera, así las referencias siguen valiendo). `None` con un solo
+/// sólido o si quedan caras fuera de los sólidos (superficies sueltas).
+fn split_solids(tool: &Tagged) -> Option<Vec<Tagged>> {
+    let solids = tool.shape.solids().ok()?;
+    if solids.len() < 2 || solids.iter().map(|s| s.face_count()).sum::<usize>() != tool.shape.face_count() {
+        return None;
+    }
+    solids
+        .into_iter()
+        .map(|shape| {
+            let tags = tool.shape.face_indices_of(&shape).ok()?.into_iter().map(|i| i.and_then(|i| tool.tags.get(i).cloned())).collect::<Option<Vec<_>>>()?;
+            Some(Tagged { shape, tags })
+        })
+        .collect()
 }
 
 /// El sólido corrido `d` (afuera; negativo, adentro). El desfase de OCCT entrega

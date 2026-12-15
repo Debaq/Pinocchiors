@@ -1378,10 +1378,24 @@ impl Shape {
         wrap(unsafe { ffi::cad_read_step(data.as_ptr(), data.len()) })
     }
 
+    /// Nombre de cada sólido de un STEP (el de su pieza; vacío si no tiene), en el
+    /// orden de [`solids`](Self::solids) sobre lo que da [`from_step`](Self::from_step).
+    pub fn step_solid_names(data: &[u8]) -> Result<Vec<String>> {
+        let bytes = take_bytes(|out, len| unsafe { ffi::cad_step_solid_names(data.as_ptr(), data.len(), out, len) })?;
+        Ok(String::from_utf8_lossy(&bytes).lines().map(|l| l.trim().to_string()).collect())
+    }
+
     /// IGES: las caras sueltas se cosen y lo que cierra queda sólido. Con sólidos, la
     /// forma tiene solo los sólidos; sin ellos, las superficies abiertas; sin caras, las
     /// curvas (un dibujo 2D, ver [`curves_2d`](Self::curves_2d)).
     pub fn from_iges(data: &[u8]) -> Result<(Shape, IgesInfo)> {
+        Self::from_iges_named(data).map(|(shape, info, _)| (shape, info))
+    }
+
+    /// Como [`from_iges`](Self::from_iges), con el nombre de cada sólido (el de las
+    /// entidades de sus caras; vacío si no tiene), en el orden de [`solids`](Self::solids).
+    /// Sin sólidos, la lista va vacía.
+    pub fn from_iges_named(data: &[u8]) -> Result<(Shape, IgesInfo, Vec<String>)> {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir = temp_dir();
@@ -1390,10 +1404,18 @@ impl Shape {
         std::fs::write(&path, data).map_err(|e| Error(format!("no se pudo escribir el IGES temporal: {e}")))?;
         let c = std::ffi::CString::new(path.to_string_lossy().as_bytes()).map_err(|e| Error(e.to_string()));
         let mut info = [0.0f64; 5];
-        let shape = c.and_then(|c| wrap(unsafe { ffi::cad_read_iges(c.as_ptr(), info.as_mut_ptr()) }));
+        let (mut names_ptr, mut names_len): (*mut u8, usize) = (std::ptr::null_mut(), 0);
+        let shape = c.and_then(|c| wrap(unsafe { ffi::cad_read_iges(c.as_ptr(), info.as_mut_ptr(), &mut names_ptr, &mut names_len) }));
         let _ = std::fs::remove_file(&path);
+        let names = if names_ptr.is_null() {
+            Vec::new()
+        } else {
+            let text = String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(names_ptr, names_len) }).into_owned();
+            unsafe { ffi::cad_bytes_free(names_ptr) };
+            text.lines().map(|l| l.trim().to_string()).collect()
+        };
         let info = IgesInfo { solids: info[0] as usize, open_surfaces: info[1] as usize, free_edges: info[2] as usize, curves: info[3] as usize, resolution: info[4] };
-        Ok((shape?, info))
+        Ok((shape?, info, names))
     }
 
     /// IGES en mm con varias piezas (nombre y color como [`parts_to_step`](Self::parts_to_step)).

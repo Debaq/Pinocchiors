@@ -114,7 +114,7 @@ fn imported_mesh_is_a_mesh_part() {
     assert_eq!((v.len(), t.len()), (scan.data.0.len(), scan.data.1.len()));
     assert!(read_mesh_import(&data[..data.len() - 3]).is_err());
     let mut doc = Document::default();
-    doc.add(FeatureKind::Import { format: ImportFormat::Mesh, data, op: BodyOp::New });
+    doc.add(FeatureKind::Import { format: ImportFormat::Mesh, data, op: BodyOp::New, names: vec![] });
     // Viaja dentro del documento
     let doc: Document = serde_json::from_str(&serde_json::to_string(&doc).unwrap()).unwrap();
     let ev = doc.evaluate();

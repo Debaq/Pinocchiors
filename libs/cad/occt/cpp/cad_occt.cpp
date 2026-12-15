@@ -30,6 +30,7 @@
 #include <Geom2d_Curve.hxx>
 #include <algorithm>
 #include <array>
+#include <functional>
 #include <TColgp_Array1OfPnt2d.hxx>
 #include <gp_Ax3.hxx>
 #include <BRepLib.hxx>
@@ -43,7 +44,9 @@
 #include <ShapeFix_Solid.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <gp_Lin.hxx>
+#include <STEPCAFControl_Reader.hxx>
 #include <STEPCAFControl_Writer.hxx>
+#include <TDF_LabelSequence.hxx>
 #include <TDocStd_Document.hxx>
 #include <XCAFApp_Application.hxx>
 #include <XCAFDoc_ColorTool.hxx>
@@ -132,6 +135,12 @@
 #include <IGESCAFControl_Writer.hxx>
 #include <IGESData_GlobalSection.hxx>
 #include <IGESData_IGESModel.hxx>
+#include <IGESData_IGESEntity.hxx>
+#include <TransferBRep.hxx>
+#include <Transfer_TransientProcess.hxx>
+#include <XSControl_TransferReader.hxx>
+#include <XSControl_WorkSession.hxx>
+#include <unordered_map>
 #include <Interface_Static.hxx>
 #include <Geom_Circle.hxx>
 #include <Geom_Ellipse.hxx>
@@ -3687,6 +3696,82 @@ CadShape* cad_read_step(const uint8_t* data, size_t len) {
     });
 }
 
+// Nombre de cada sólido del STEP, uno por línea, en el orden de cad_count_solids sobre lo
+// que da cad_read_step (vacío si no tiene). El nombre es el del producto (la pieza); si
+// no tiene, el de la instancia.
+int32_t cad_step_solid_names(const uint8_t* data, size_t len, uint8_t** out, size_t* out_len) {
+    quiet_messages();
+    return guard("nombres del STEP", 0, [&] {
+        std::istringstream is(std::string(reinterpret_cast<const char*>(data), len));
+        Handle(XCAFApp_Application) app = XCAFApp_Application::GetApplication();
+        Handle(TDocStd_Document) doc;
+        app->NewDocument("MDTV-XCAF", doc);
+        STEPCAFControl_Reader r;
+        r.SetNameMode(Standard_True);
+        r.SetColorMode(Standard_False);
+        r.SetLayerMode(Standard_False);
+        if (r.ReadStream("modelo.step", is) != IFSelect_RetDone) throw Standard_Failure("archivo STEP ilegible");
+        if (!r.Transfer(doc)) throw Standard_Failure("el archivo STEP no tiene formas");
+        TopoDS_Shape shape = r.ChangeReader().OneShape();
+        Handle(XCAFDoc_ShapeTool) st = XCAFDoc_DocumentTool::ShapeTool(doc->Main());
+        auto name_of = [](const TDF_Label& l) -> std::string {
+            Handle(TDataStd_Name) n;
+            if (l.IsNull() || !l.FindAttribute(TDataStd_Name::GetID(), n)) return {};
+            std::string s = TCollection_AsciiString(n->Get()).ToCString();
+            for (char& c : s)
+                if (c == '\n' || c == '\r') c = ' ';
+            return s;
+        };
+        // Sólidos con su ubicación final y su nombre, bajando por los ensambles
+        std::vector<std::pair<TopoDS_Shape, std::string>> named;
+        std::function<void(const TDF_Label&, const TopLoc_Location&, const std::string&)> walk =
+            [&](const TDF_Label& l, const TopLoc_Location& loc, const std::string& name) {
+                if (XCAFDoc_ShapeTool::IsAssembly(l)) {
+                    TDF_LabelSequence comps;
+                    XCAFDoc_ShapeTool::GetComponents(l, comps, Standard_False);
+                    for (int i = 1; i <= comps.Length(); i++) {
+                        TDF_Label ref;
+                        if (!XCAFDoc_ShapeTool::GetReferredShape(comps(i), ref)) continue;
+                        std::string n = name_of(ref);
+                        if (n.empty()) n = name_of(comps(i));
+                        walk(ref, loc * XCAFDoc_ShapeTool::GetLocation(comps(i)), n);
+                    }
+                    return;
+                }
+                TopoDS_Shape s = XCAFDoc_ShapeTool::GetShape(l);
+                if (s.IsNull()) return;
+                s = s.Moved(loc);
+                for (TopExp_Explorer ex(s, TopAbs_SOLID); ex.More(); ex.Next()) named.emplace_back(ex.Current(), name);
+            };
+        TDF_LabelSequence roots;
+        st->GetFreeShapes(roots);
+        for (int i = 1; i <= roots.Length(); i++) walk(roots(i), TopLoc_Location(), name_of(roots(i)));
+        // Mismo sólido: misma forma de base y la misma ubicación (comparada en números)
+        auto same_place = [](const TopoDS_Shape& a, const TopoDS_Shape& b) {
+            gp_Trsf ta = a.Location().Transformation(), tb = b.Location().Transformation();
+            for (int r = 1; r <= 3; r++)
+                for (int c = 1; c <= 4; c++)
+                    if (std::abs(ta.Value(r, c) - tb.Value(r, c)) > 1e-9 * (1.0 + std::abs(ta.Value(r, c)))) return false;
+            return true;
+        };
+        std::vector<bool> used(named.size(), false);
+        std::string text;
+        auto solids = map_of(shape, TopAbs_SOLID);
+        for (int i = 1; i <= solids.Extent(); i++) {
+            const TopoDS_Shape& s = solids(i);
+            for (size_t k = 0; k < named.size(); k++) {
+                if (used[k] || named[k].first.TShape() != s.TShape() || !same_place(named[k].first, s)) continue;
+                used[k] = true;
+                text += named[k].second;
+                break;
+            }
+            text += '\n';
+        }
+        app->Close(doc);
+        return give_bytes(text, out, out_len);
+    });
+}
+
 // Diagonal de la caja de una forma (0 si está vacía).
 static double diagonal_of(const TopoDS_Shape& s) {
     Bnd_Box box;
@@ -3696,14 +3781,40 @@ static double diagonal_of(const TopoDS_Shape& s) {
 }
 
 // Une las caras con `tol`: los sólidos que cierren y las conchas abiertas que quedan.
+// Nombre de cada cara (por su forma de base), para nombrar los sólidos que la contienen
+using FaceNames = std::unordered_map<const TopoDS_TShape*, std::string>;
+
+// Nombre de un sólido: el que llevan más de sus caras (vacío si ninguna tiene)
+static std::string solid_name(const TopoDS_Shape& solid, const FaceNames& names) {
+    std::map<std::string, int> votes;
+    for (TopExp_Explorer ex(solid, TopAbs_FACE); ex.More(); ex.Next())
+        if (auto it = names.find(ex.Current().TShape().get()); it != names.end()) votes[it->second]++;
+    std::string best;
+    int most = 0;
+    for (const auto& [n, v] : votes)
+        if (v > most) best = n, most = v;
+    return best;
+}
+
 static void sew_faces(const std::vector<TopoDS_Shape>& faces, double tol, std::vector<TopoDS_Shape>& solids,
-                      std::vector<TopoDS_Shape>& open, int& free_edges) {
+                      std::vector<TopoDS_Shape>& open, int& free_edges, const FaceNames& face_names,
+                      std::vector<std::string>& solid_names) {
     BRepBuilderAPI_Sewing sew(tol);
     for (const auto& f : faces) sew.Add(f);
     sew.Perform();
     TopoDS_Shape sewed = sew.SewedShape();
     free_edges = sew.NbFreeEdges();
     if (sewed.IsNull()) return;
+    // Los nombres siguen a las caras cosidas
+    FaceNames sewn_names;
+    if (!face_names.empty())
+        for (const auto& f : faces) {
+            auto it = face_names.find(f.TShape().get());
+            if (it == face_names.end()) continue;
+            TopoDS_Shape m = sew.IsModified(f) ? sew.Modified(f) : f;
+            if (sew.IsModifiedSubShape(f)) m = sew.ModifiedSubShape(f);
+            for (TopExp_Explorer ex(m, TopAbs_FACE); ex.More(); ex.Next()) sewn_names.emplace(ex.Current().TShape().get(), it->second);
+        }
     BRep_Builder b;
     std::vector<TopoDS_Shell> shells;
     for (TopExp_Explorer ex(sewed, TopAbs_SHELL); ex.More(); ex.Next()) shells.push_back(TopoDS::Shell(ex.Current()));
@@ -3721,6 +3832,7 @@ static void sew_faces(const std::vector<TopoDS_Shape>& faces, double tol, std::v
             // Nunca un sólido falso: si no queda válido, sigue como superficie
             if (!sol.IsNull() && BRepCheck_Analyzer(sol).IsValid()) {
                 solids.push_back(sol);
+                solid_names.push_back(solid_name(sol, sewn_names));
                 continue;
             }
         }
@@ -3731,7 +3843,7 @@ static void sew_faces(const std::vector<TopoDS_Shape>& faces, double tol, std::v
 // El traductor IGES usa estado global (Interface_Static, el controlador): de a uno.
 static std::mutex g_iges;
 
-CadShape* cad_read_iges(const char* path, double* info) {
+CadShape* cad_read_iges(const char* path, double* info, uint8_t** names_out, size_t* names_len) {
     quiet_messages();
     std::lock_guard<std::mutex> lock(g_iges);
     return guard("leer IGES", (CadShape*)nullptr, [&] {
@@ -3748,9 +3860,35 @@ CadShape* cad_read_iges(const char* path, double* info) {
         r.TransferRoots();
         TopoDS_Shape s = r.OneShape();
         if (s.IsNull()) throw Standard_Failure("el archivo IGES no tiene formas");
+        // Nombre de cada cara: el de la entidad que la trajo (las que agrupan, como un sólido
+        // o un grupo, mandan sobre el de la cara suelta)
+        FaceNames face_names;
+        if (Handle(IGESData_IGESModel) m = r.IGESModel(); !m.IsNull() && !r.WS().IsNull() && !r.WS()->TransferReader().IsNull()) {
+            Handle(Transfer_TransientProcess) tp = r.WS()->TransferReader()->TransientProcess();
+            FaceNames loose;
+            for (int i = 1; !tp.IsNull() && i <= m->NbEntities(); i++) {
+                Handle(IGESData_IGESEntity) e = Handle(IGESData_IGESEntity)::DownCast(m->Value(i));
+                if (e.IsNull() || !e->HasName()) continue;
+                Handle(TCollection_HAsciiString) hn = e->NameValue();
+                if (hn.IsNull()) continue;
+                TCollection_AsciiString n = hn->String();
+                n.LeftAdjust();
+                n.RightAdjust();
+                if (n.IsEmpty()) continue;
+                TopoDS_Shape sh = TransferBRep::ShapeResult(tp, e);
+                if (sh.IsNull()) continue;
+                FaceNames& target = sh.ShapeType() == TopAbs_FACE ? loose : face_names;
+                for (TopExp_Explorer ex(sh, TopAbs_FACE); ex.More(); ex.Next()) target.emplace(ex.Current().TShape().get(), n.ToCString());
+            }
+            for (const auto& [f, n] : loose) face_names.emplace(f, n);
+        }
         // Sólidos que ya vienen armados, caras sueltas y curvas sueltas
         std::vector<TopoDS_Shape> solids, faces, open, curves;
-        for (TopExp_Explorer ex(s, TopAbs_SOLID); ex.More(); ex.Next()) solids.push_back(ex.Current());
+        std::vector<std::string> names;
+        for (TopExp_Explorer ex(s, TopAbs_SOLID); ex.More(); ex.Next()) {
+            solids.push_back(ex.Current());
+            names.push_back(solid_name(ex.Current(), face_names));
+        }
         for (TopExp_Explorer ex(s, TopAbs_FACE, TopAbs_SOLID); ex.More(); ex.Next()) faces.push_back(ex.Current());
         for (TopExp_Explorer ex(s, TopAbs_EDGE, TopAbs_FACE); ex.More(); ex.Next()) curves.push_back(ex.Current());
         int free_edges = 0;
@@ -3760,20 +3898,24 @@ CadShape* cad_read_iges(const char* path, double* info) {
             const double lo = diag * 1e-6, hi = diag * 1e-3;
             double tol = std::clamp(res_mm > 0 ? res_mm : diag * 1e-5, lo, hi);
             std::vector<TopoDS_Shape> sol_a, open_a;
-            sew_faces(faces, tol, sol_a, open_a, free_edges);
+            std::vector<std::string> names_a;
+            sew_faces(faces, tol, sol_a, open_a, free_edges, face_names, names_a);
             // Si quedó abierto, de nuevo con rendijas 10 veces más grandes, hasta el tope
             while (!open_a.empty() && tol < hi) {
                 tol = std::min(tol * 10, hi);
                 std::vector<TopoDS_Shape> sol_b, open_b;
+                std::vector<std::string> names_b;
                 int free_b = 0;
-                sew_faces(faces, tol, sol_b, open_b, free_b);
+                sew_faces(faces, tol, sol_b, open_b, free_b, face_names, names_b);
                 if (free_b < free_edges || (free_b == free_edges && sol_b.size() > sol_a.size())) {
                     sol_a.swap(sol_b);
                     open_a.swap(open_b);
+                    names_a.swap(names_b);
                     free_edges = free_b;
                 }
             }
             solids.insert(solids.end(), sol_a.begin(), sol_a.end());
+            names.insert(names.end(), names_a.begin(), names_a.end());
             open = open_a;
         }
         info[0] = static_cast<double>(solids.size());
@@ -3781,6 +3923,17 @@ CadShape* cad_read_iges(const char* path, double* info) {
         info[2] = static_cast<double>(free_edges);
         info[3] = static_cast<double>(curves.size());
         info[4] = res_mm;
+        // Un nombre por sólido, uno por línea (en el orden de la forma que sale)
+        if (names_out) {
+            std::string text;
+            if (!solids.empty())
+                for (std::string n : names) {
+                    for (char& c : n)
+                        if (c == '\n' || c == '\r') c = ' ';
+                    text += n + '\n';
+                }
+            give_bytes(text, names_out, names_len);
+        }
         BRep_Builder b;
         TopoDS_Compound out;
         b.MakeCompound(out);

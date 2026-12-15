@@ -1246,6 +1246,9 @@ pub enum FeatureKind {
         data: Vec<u8>,
         #[serde(default)]
         op: BodyOp,
+        /// Nombre de cada sólido que trae el archivo (STEP o IGES), para sus piezas
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        names: Vec<String>,
     },
     /// Piezas de otra pestaña de diseño.
     Derived(Derived),

@@ -1034,7 +1034,7 @@ pub(crate) fn bricks_open_piece_impl(state: &AppState, id: u32, known: Option<ca
             let mesh = shell_piece_mesh(st, id)?;
             let (pos, tris) = mesh_arrays(&mesh);
             let pos: Vec<[f64; 3]> = pos.into_iter().map(to_design).collect();
-            let f = doc.add(cad_model::FeatureKind::Import { format: cad_model::ImportFormat::Mesh, data: cad_model::mesh_import_data(&pos, &tris), op: cad_model::BodyOp::New });
+            let f = doc.add(cad_model::FeatureKind::Import { format: cad_model::ImportFormat::Mesh, data: cad_model::mesh_import_data(&pos, &tris), op: cad_model::BodyOp::New, names: vec![] });
             if let Some(feat) = doc.get_mut(f) {
                 feat.name = format!("Pieza {id} de la cáscara");
             }

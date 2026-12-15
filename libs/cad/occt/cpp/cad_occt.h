@@ -351,12 +351,15 @@ void cad_mesh_free(CadMesh* m);
 // ---------------------------------------------------------------------------
 int32_t cad_write_step(const CadShape* s, uint8_t** out, size_t* len);
 CadShape* cad_read_step(const uint8_t* data, size_t len);
+// Nombre de cada sólido del STEP, uno por línea (en el orden de cad_count_solids).
+int32_t cad_step_solid_names(const uint8_t* data, size_t len, uint8_t** out, size_t* out_len);
 int32_t cad_write_brep(const CadShape* s, uint8_t** out, size_t* len);
 CadShape* cad_read_brep(const uint8_t* data, size_t len);
 // IGES desde un archivo (OCCT no lo lee de memoria). Cose las caras sueltas y arma los
 // sólidos que cierren. info (5): sólidos, superficies abiertas, bordes abiertos, curvas
 // sueltas, resolución del archivo en mm.
-CadShape* cad_read_iges(const char* path, double* info);
+// names_out: nombre de cada sólido, uno por línea (se libera como los demás bytes; puede ser NULL)
+CadShape* cad_read_iges(const char* path, double* info, uint8_t** names_out, size_t* names_len);
 // IGES con varias piezas (nombre y color como en cad_write_step_parts), en mm.
 // brep = 1: sólidos (tipos 186/514, CAD modernos); 0: caras sueltas (144, CNC y programas viejos).
 int32_t cad_write_iges(const CadShape* const* shapes, const char* const* names, const double* colors, int32_t n,

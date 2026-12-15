@@ -235,9 +235,10 @@ unsafe extern "C" {
 
     pub fn cad_write_step(s: *const CadShape, out: *mut *mut u8, len: *mut usize) -> i32;
     pub fn cad_read_step(data: *const u8, len: usize) -> *mut CadShape;
+    pub fn cad_step_solid_names(data: *const u8, len: usize, out: *mut *mut u8, out_len: *mut usize) -> i32;
     pub fn cad_write_brep(s: *const CadShape, out: *mut *mut u8, len: *mut usize) -> i32;
     pub fn cad_read_brep(data: *const u8, len: usize) -> *mut CadShape;
-    pub fn cad_read_iges(path: *const std::ffi::c_char, info: *mut f64) -> *mut CadShape;
+    pub fn cad_read_iges(path: *const std::ffi::c_char, info: *mut f64, names: *mut *mut u8, names_len: *mut usize) -> *mut CadShape;
     pub fn cad_write_iges(
         shapes: *const *const CadShape,
         names: *const *const std::ffi::c_char,

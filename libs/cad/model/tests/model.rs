@@ -425,7 +425,7 @@ fn serde_roundtrip_and_step_import() {
     // Exportar a STEP e importarlo como operación
     let step = doc.evaluate().body.unwrap().to_step().unwrap();
     let mut d2 = Document::new();
-    d2.add(FeatureKind::Import { format: ImportFormat::Step, data: step, op: BodyOp::Join });
+    d2.add(FeatureKind::Import { format: ImportFormat::Step, data: step, op: BodyOp::Join, names: vec![] });
     let json = serde_json::to_string(&d2).unwrap();
     let back: Document = serde_json::from_str(&json).unwrap();
     assert_relative_eq!(volume(&back.evaluate()), v, max_relative = 1e-6);
@@ -433,13 +433,95 @@ fn serde_roundtrip_and_step_import() {
     // IGES de caras sueltas (como lo dejan las CNC): se cose al evaluar y queda sólido
     let iges = doc.evaluate().body.unwrap().to_iges(false).unwrap();
     let mut d3 = Document::new();
-    d3.add(FeatureKind::Import { format: ImportFormat::Iges, data: iges, op: BodyOp::Join });
+    d3.add(FeatureKind::Import { format: ImportFormat::Iges, data: iges, op: BodyOp::Join, names: vec![] });
     let json = serde_json::to_string(&d3).unwrap();
     assert!(json.contains("\"format\":\"iges\""));
     let back: Document = serde_json::from_str(&json).unwrap();
     let ev = back.evaluate();
     assert!(ev.errors().is_empty(), "{:?}", ev.errors());
     assert_relative_eq!(volume(&ev), v, max_relative = 1e-4);
+}
+
+#[test]
+fn step_assembly_imports_one_part_per_solid() {
+    if !occt() {
+        return;
+    }
+    let frame = |x: f64| occt::Frame { origin: [x, 0.0, 0.0], z: [0.0, 0.0, 1.0], x: [1.0, 0.0, 0.0] };
+    let boxes = [Shape::make_box(frame(0.0), 10.0, 10.0, 10.0).unwrap(), Shape::make_box(frame(30.0), 5.0, 5.0, 5.0).unwrap()];
+    let step = Shape::compound(&boxes).unwrap().to_step().unwrap();
+
+    // Solo, cada sólido es una pieza (y sus caras conservan el nombre)
+    let mut doc = Document::new();
+    let id = doc.add(FeatureKind::Import { format: ImportFormat::Step, data: step.clone(), op: BodyOp::Join, names: vec![] });
+    let ev = doc.evaluate();
+    assert!(ev.errors().is_empty(), "{:?}", ev.errors());
+    assert_eq!(ev.parts.len(), 2);
+    assert_eq!(ev.parts.iter().map(|p| p.id.index).collect::<Vec<_>>(), vec![0, 1]);
+    assert!(ev.parts.iter().all(|p| p.id.feature == id && p.tags.len() == 6 && p.tags.iter().all(|t| t[0].name.starts_with("cara:"))));
+    assert_relative_eq!(volume(&ev), 1125.0, max_relative = 1e-6);
+
+    // Con nombres (como los deja otro CAD): uno por sólido, en el orden de las piezas
+    let named = Shape::parts_to_step(&[(&boxes[1], "Tapa chica", None), (&boxes[0], "Caja ñandú", None)]).unwrap();
+    let names = Shape::step_solid_names(&named).unwrap();
+    assert_eq!(names.len(), 2);
+    let solids = Shape::from_step(&named).unwrap().solids().unwrap();
+    for (s, n) in solids.iter().zip(&names) {
+        let v = s.mass().unwrap().volume;
+        assert_eq!(n, if v > 500.0 { "Caja ñandú" } else { "Tapa chica" }, "volumen {v}");
+    }
+    assert_eq!(Shape::step_solid_names(&step).unwrap().len(), 2);
+
+    // Ensamble con una pieza repetida (subensamble y tres copias del tornillo en distintos lugares)
+    let at = |x: f64, y: f64| [[1.0, 0.0, 0.0, x], [0.0, 1.0, 0.0, y], [0.0, 0.0, 1.0, 0.0]];
+    let screw = Shape::make_box(frame(0.0), 1.0, 1.0, 4.0).unwrap();
+    let asm = Shape::assembly_to_step(
+        &[(&boxes[0], "Base", None), (&screw, "Tornillo M3", None)],
+        &["Máquina", "Tapa"],
+        &[
+            (0, occt::StepComponent::Part(0), at(0.0, 0.0), "base-1"),
+            (0, occt::StepComponent::Assembly(1), at(50.0, 0.0), "tapa-1"),
+            (1, occt::StepComponent::Part(1), at(0.0, 0.0), "t1"),
+            (1, occt::StepComponent::Part(1), at(5.0, 0.0), "t2"),
+            (0, occt::StepComponent::Part(1), at(0.0, 20.0), "t3"),
+        ],
+    )
+    .unwrap();
+    let names = Shape::step_solid_names(&asm).unwrap();
+    let solids = Shape::from_step(&asm).unwrap().solids().unwrap();
+    assert_eq!(names.len(), solids.len());
+    assert_eq!(solids.len(), 4);
+    for (s, n) in solids.iter().zip(&names) {
+        let v = s.mass().unwrap().volume;
+        assert_eq!(n, if v > 500.0 { "Base" } else { "Tornillo M3" }, "volumen {v}");
+    }
+    let mut doc = Document::new();
+    doc.add(FeatureKind::Import { format: ImportFormat::Step, data: asm, op: BodyOp::Join, names });
+    assert_eq!(doc.evaluate().parts.len(), 4);
+
+    // IGES con nombres: con sólidos armados y con caras sueltas que se cosen al leer
+    for brep in [true, false] {
+        let iges = Shape::parts_to_iges(&[(&boxes[1], "Tapa del motor", None), (&boxes[0], "Caja principal", None)], brep).unwrap();
+        let (shape, info, names) = Shape::from_iges_named(&iges).unwrap();
+        assert_eq!(info.solids, 2, "brep {brep}");
+        let solids = shape.solids().unwrap();
+        assert_eq!(names.len(), solids.len(), "brep {brep}");
+        for (s, n) in solids.iter().zip(&names) {
+            let v = s.mass().unwrap().volume;
+            assert_eq!(n, if v > 500.0 { "Caja principal" } else { "Tapa del motor" }, "brep {brep}, volumen {v}");
+        }
+        let mut doc = Document::new();
+        doc.add(FeatureKind::Import { format: ImportFormat::Iges, data: iges, op: BodyOp::Join, names });
+        assert_eq!(doc.evaluate().parts.len(), 2, "brep {brep}");
+    }
+
+    // Unido a un sólido que toca: se funde con él en una sola pieza
+    let mut d2 = Document::new();
+    d2.add(FeatureKind::Import { format: ImportFormat::Step, data: Shape::make_box(frame(5.0), 30.0, 2.0, 2.0).unwrap().to_step().unwrap(), op: BodyOp::New, names: vec![] });
+    d2.add(FeatureKind::Import { format: ImportFormat::Step, data: step, op: BodyOp::Join, names: vec![] });
+    let ev = d2.evaluate();
+    assert!(ev.errors().is_empty(), "{:?}", ev.errors());
+    assert_eq!(ev.parts.len(), 1);
 }
 
 #[test]

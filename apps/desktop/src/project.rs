@@ -1657,7 +1657,7 @@ mod tests {
             draft: 0.0,
             thin: None, direction: None, start: 0.0,
         }));
-        doc.add(cad_model::FeatureKind::Import { format: cad_model::ImportFormat::Step, data: vec![0, 1, 2, 255], op: cad_model::BodyOp::Cut });
+        doc.add(cad_model::FeatureKind::Import { format: cad_model::ImportFormat::Step, data: vec![0, 1, 2, 255], op: cad_model::BodyOp::Cut, names: vec![] });
         state.set_cad_tabs(cad_model::Tabs::from_legacy(Some(doc.clone())));
 
         let bytes = rmp_serde::to_vec_named(&capture(&state)).unwrap();

@@ -313,11 +313,14 @@ fn hex_rgb(s: &str) -> Option<[f64; 3]> {
     Some([c(0)?, c(2)?, c(4)?])
 }
 
-/// Nombre de cada pieza: el que le puso el usuario, el de catálogo o "Pieza n".
+/// Nombre de cada pieza: el que le puso el usuario, el de catálogo, el que trae
+/// su STEP o IGES, o "Pieza n".
 fn part_name(doc: &Document, id: cad_model::PartId, n: usize) -> String {
     // Sin nombre puesto: las piezas estándar se llaman por su catálogo
     let standard = || match doc.get(id.feature).map(|f| &f.kind) {
         Some(FeatureKind::Primitive(p)) if id.index == 0 => cad_model::standard::describe(&p.shape),
+        // Las de un STEP o IGES, con el nombre que traen
+        Some(FeatureKind::Import { names, .. }) => names.get(id.index as usize).filter(|n| !n.is_empty()).cloned(),
         _ => None,
     };
     doc.parts.iter().find(|p| p.part == id).and_then(|p| p.name.clone()).or_else(standard).unwrap_or_else(|| format!("Pieza {n}"))
@@ -4382,19 +4385,21 @@ pub async fn cad_import_step(app: AppHandle, path: String, op: Option<BodyOp>) -
     in_background(app, move |state| {
         let data = std::fs::read(&path).map_err(|e| format!("No se pudo leer {path}: {e}"))?;
         // Validar antes de meterlo al documento
-        let format = if looks_like_iges(&data) {
-            let (shape, _) = cad_model::Shape::from_iges(&data).map_err(|e| e.to_string())?;
+        // Con el nombre de cada sólido que trae el archivo (sin ellos, «Pieza n»)
+        let (format, names) = if looks_like_iges(&data) {
+            let (shape, _, names) = cad_model::Shape::from_iges_named(&data).map_err(|e| e.to_string())?;
             if shape.face_count() == 0 {
                 return Err("Este IGES es un dibujo (solo curvas, sin caras): ábrelo dentro de un sketch con «Importar DXF, DWG o IGES…»".into());
             }
-            ImportFormat::Iges
+            (ImportFormat::Iges, names)
         } else {
             cad_model::Shape::from_step(&data).map_err(|e| e.to_string())?;
-            ImportFormat::Step
+            (ImportFormat::Step, cad_model::Shape::step_solid_names(&data).unwrap_or_default())
         };
+        let names = if names.iter().any(|n| !n.is_empty()) { names } else { Vec::new() };
         *state.cad_preview.lock().unwrap() = None;
         state.with_cad_doc(|doc| {
-            let id = doc.add(FeatureKind::Import { format, data, op: op.unwrap_or_default() });
+            let id = doc.add(FeatureKind::Import { format, data, op: op.unwrap_or_default(), names });
             if let Some(name) = std::path::Path::new(&path).file_stem() {
                 doc.get_mut(id).unwrap().name = name.to_string_lossy().into_owned();
             }
