@@ -124,6 +124,7 @@ export const en_app: Catalog = {
   "Modelos 3D y texturas": "3D models and textures",
   "Proyecto de Pinocchio": "Pinocchio project",
   "Elige también el modelo 3D, no solo las texturas": "Also pick the 3D model, not just the textures",
+  "{name} abierto en Diseñar": "{name} opened in Design",
   "Elige un solo modelo 3D (las texturas pueden ser varias)": "Pick a single 3D model (there can be several textures)",
   "Importando {name}...": "Importing {name}...",
   "Importar {name}": "Import {name}",

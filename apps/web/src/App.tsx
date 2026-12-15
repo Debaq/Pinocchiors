@@ -416,6 +416,8 @@ interface MeshInfo {
 
 /** Archivos que acompañan a un modelo al importarlo: mapas de textura y el MTL de un OBJ */
 const TEXTURE_FILE_EXTENSIONS = ["png", "jpg", "jpeg", "webp", "tga", "bmp", "mtl"];
+/** Sólidos de CAD: no son mallas, entran a Diseñar como una operación de importar */
+const CAD_FILE_EXTENSIONS = ["step", "stp", "igs", "iges"];
 
 interface TauriSkeletonPreset {
   id: string;
@@ -3102,9 +3104,10 @@ export const App: Component = () => {
         filters: [
           {
             name: opts.projects ? t("Proyectos, modelos 3D y texturas") : t("Modelos 3D y texturas"),
-            extensions: [...(opts.projects ? ["pinocchio"] : []), ...extensions, ...TEXTURE_FILE_EXTENSIONS],
+            extensions: [...(opts.projects ? ["pinocchio"] : []), ...extensions, ...CAD_FILE_EXTENSIONS, ...TEXTURE_FILE_EXTENSIONS],
           },
           ...(opts.projects ? [{ name: t("Proyecto de Pinocchio"), extensions: ["pinocchio"] }] : []),
+          { name: "STEP / IGES", extensions: CAD_FILE_EXTENSIONS },
           ...formats.import.map((f) => ({
             name: f.name,
             extensions: f.extensions,
@@ -3121,6 +3124,16 @@ export const App: Component = () => {
         return;
       }
       const models = files.filter((f) => extensions.includes(extensionOf(f)));
+      // Un STEP o IGES no es una malla: se abre en Diseñar
+      const solid = files.find((f) => CAD_FILE_EXTENSIONS.includes(extensionOf(f)));
+      if (solid && models.length === 0) {
+        const name = solid.split(/[\\/]/).pop() ?? solid;
+        if (!inDesign()) pipeline.openWorkspace("design");
+        setStatusMessage(t("Importando {name}...", { name }));
+        const note = await cad.importStep(solid);
+        setStatusMessage(note ? tBackend(note) : t("{name} abierto en Diseñar", { name }));
+        return;
+      }
       if (models.length !== 1) {
         setStatusMessage(models.length === 0 ? t("Elige también el modelo 3D, no solo las texturas") : t("Elige un solo modelo 3D (las texturas pueden ser varias)"));
         return;
@@ -10035,7 +10048,7 @@ export const App: Component = () => {
       if (!formats || receiving || blockedByTask()) return;
       receiving = true;
       try {
-        const allowed = ["pinocchio", ...formats.import.flatMap((f) => f.extensions), ...TEXTURE_FILE_EXTENSIONS];
+        const allowed = ["pinocchio", ...formats.import.flatMap((f) => f.extensions), ...CAD_FILE_EXTENSIONS, ...TEXTURE_FILE_EXTENSIONS];
         const files = await takeOpenedFiles(allowed);
         if (files.length > 0) await handleLoad({ projects: true, files });
       } finally {
