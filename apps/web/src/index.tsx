@@ -49,6 +49,22 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
+// Un botón apretado con el mouse no se queda con el foco: si lo conserva, un
+// Espacio o un Enter de más tarde lo vuelve a apretar (repite «Aplicar», un
+// redondeo del sketch, o abre otra vez una ventana). Con el teclado (detail 0)
+// el foco sigue ahí, para seguir navegando con Tab.
+document.addEventListener(
+  "click",
+  (e) => {
+    if (e.detail === 0) return;
+    const button = (e.target as Element | null)?.closest?.("button, [role=button], [role=menuitem], [role=tab]");
+    if (!(button instanceof HTMLElement)) return;
+    // Después de los manejadores: si alguno pasó el foco a otro lado (un campo de un diálogo), se respeta
+    setTimeout(() => document.activeElement === button && button.blur(), 0);
+  },
+  true,
+);
+
 // Rueda del mouse sobre un campo numérico: sube o baja el valor
 installWheelNumbers();
 
