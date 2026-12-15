@@ -10635,8 +10635,8 @@ export const App: Component = () => {
               </div>
             </Show>
 
-            {/* Welcome Screen overlay */}
-            <Show when={!hasWork() && !opening() && pipeline.activeStep() !== "scan" && pipeline.workspace()?.id !== "rig" && !showCad()}>
+            {/* Welcome Screen overlay (no con un diseño: al salir de Diseñar su pieza tarda un momento en ser malla) */}
+            <Show when={!hasWork() && !hasCadWork() && !opening() && pipeline.activeStep() !== "scan" && pipeline.workspace()?.id !== "rig" && !showCad()}>
               <WelcomeScreen
                 onOpen={() => (IS_ANDROID ? void handleOpenProject() : handleLoad({ projects: true }))}
                 onScan={IS_ANDROID ? undefined : () => openScanEditor("capture")}
